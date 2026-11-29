@@ -1,10 +1,14 @@
 const {z}=require('zod');
 const d=require('../domain');
-const {readFile}=require('node:fs/promises');
-const path=require('node:path');
 const fields={id:true,fullName:true,phone:true,nationalId:true,vehiclePlate:true,vehicleType:true,activityCity:true,activityDistrict:true,noDrivingLicense:true,services:true,isActive:true,identityDocumentId:true,verificationStatus:true,verificationVersion:true,verificationReviewedAt:true,verificationReviewedBy:true,verificationNote:true,createdAt:true};
 const id=z.string().uuid();
 function registerDriverReviews({app,root,prisma,config,audit,io}){
+ app.get(root+'/driver-dispatch',async(req,res)=>{
+  const ids=z.string().max(2000).parse(req.query.ids||'').split(',').filter(Boolean);ids.forEach(v=>id.parse(v));
+  const rows=await prisma.user.findMany({where:{id:{in:ids},role:'DRIVER',deletedAt:null},select:{id:true,isActive:true,verificationStatus:true,services:true,assignments:{where:{status:{in:['ACCEPTED','ARRIVED']}},select:{id:true},take:1}}});
+  const items=await Promise.all(rows.map(async row=>({id:row.id,services:row.services,verificationStatus:row.verificationStatus,isActive:row.isActive,eligible:req.query.availability==='1'?row.isActive&&row.verificationStatus==='APPROVED'&&!row.assignments.length&&(await require('../wallet-spending').walletBalance(prisma,row.id))>=0:undefined})));
+  res.json({items});
+ });
  async function driver(db,userId){const row=await db.user.findUnique({where:{id:userId},select:{...fields,role:true,deletedAt:true}});if(!row||row.role!=='DRIVER'||row.deletedAt)throw new d.HttpError(404,'امدادگر پیدا نشد.');return row;}
  app.get(root+'/driver-verifications',async(req,res)=>{
   const q=z.object({status:z.enum(['ALL','PENDING','APPROVED','NEEDS_CORRECTION']).default('PENDING'),q:z.string().trim().max(100).default(''),page:z.coerce.number().int().min(1).max(10000).default(1),limit:z.coerce.number().int().min(1).max(50).default(20)}).parse(req.query);
@@ -22,9 +26,9 @@ function registerDriverReviews({app,root,prisma,config,audit,io}){
   const doc=await prisma.document.findFirst({where:{id:id.parse(req.params.documentId),ownerId:user.id}});
   if(!doc)throw new d.HttpError(404,'مدرک پیدا نشد.');
   if(!['image/jpeg','image/png'].includes(doc.mimeType)||!/^[-a-zA-Z0-9]+$/.test(doc.storageKey))throw new d.HttpError(409,'مدرک قابل نمایش نیست.');
-  const buffer=await readFile(path.join(config.UPLOAD_DIR,doc.storageKey));
+  const {buffer,mimeType}=await require('./document-preview').documentPreview(config.UPLOAD_DIR,doc,req.query.original==='1');
   await audit(prisma,req.operatorActor,'DRIVER_DOCUMENT_VIEW',user.id,{documentId:doc.id});
-  res.json({id:doc.id,image:`data:${doc.mimeType};base64,${buffer.toString('base64')}`});
+  res.set('Cache-Control','no-store').json({id:doc.id,image:`data:${mimeType};base64,${buffer.toString('base64')}`});
  });
  app.patch(root+'/driver-verifications/:id/profile',async(req,res)=>{
   const userId=id.parse(req.params.id);

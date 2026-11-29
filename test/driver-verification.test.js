@@ -93,14 +93,17 @@ test('driver verification: pending login and offers, private document review, ve
   const welcome=await call('/me/verification-notices/approval','POST',{},token);assert.ok(welcome.data.verificationNoticeSeenAt);assert.equal((await call('/me/verification-notices/approval','POST',{},token)).data.verificationNoticeSeenAt,welcome.data.verificationNoticeSeenAt);
   const unchanged=await call('/me/verification-documents/submit','POST',{},token);assert.equal(unchanged.data.verificationStatus,'APPROVED');assert.equal(unchanged.data.verificationVersion,reviewed.data.verificationVersion);
   const approvedEdit=await operator(`/driver-verifications/${driver.id}/profile`,'PATCH',{...profile,version:reviewed.data.verificationVersion,fullName:'امدادگر تأییدشده ویرایش‌شده'});assert.equal(approvedEdit.status,200);assert.equal(approvedEdit.data.verificationStatus,'APPROVED');
+  const dispatchFree=await operator(`/driver-dispatch?availability=1&ids=${driver.id}`);assert.equal(dispatchFree.status,200);assert.equal(dispatchFree.data.items[0].eligible,true);assert.deepEqual(dispatchFree.data.items[0].services,['REPAIR']);
   await prisma.driverLocation.create({data:{driverId:driver.id,latitude:35.7,longitude:51.4,recordedAt:new Date()}});
   assert.equal((await call(`/requests/${job.id}/accept`,'POST',{},token)).status,200);
   await prisma.assistanceRequest.update({where:{id:job.id},data:{status:'ARRIVED',partsApprovedToman:200000,operationsStartedAt:new Date()}});
+  assert.equal((await operator(`/driver-dispatch?availability=1&ids=${driver.id}`)).data.items[0].eligible,false);
   const receipt=await call(`/requests/${job.id}/commission-confirm`,'POST',{confirmed:true},token);assert.equal(receipt.status,200,JSON.stringify(receipt));
   const paid=await prisma.payment.findUnique({where:{requestId:job.id}});assert.equal(paid.amountToman,1000000);assert.equal(paid.method,'CASH');
   await call(`/requests/${job.id}/commission-confirm`,'POST',{confirmed:true},token);
   assert.equal(await prisma.walletEntry.count({where:{paymentId:paid.id}}),1);assert.equal((await require('../src/driver-balance').driverBalance(prisma,driver.id)),-paid.commissionToman);
   assert.equal((await call(`/requests/${job.id}/status`,'PATCH',{status:'COMPLETED'},token)).status,200);
+  assert.equal((await operator(`/driver-dispatch?availability=1&ids=${driver.id}`)).data.items[0].eligible,false);
   const next=await prisma.assistanceRequest.create({data:{customerId:customer.id,service:'REPAIR',vehicleName:'پژو',vehiclePlate:'12 ب 345',originLat:35.7,originLng:51.4,priceToman:800000}});
   assert.equal((await call('/drivers/requests/available','GET',undefined,token)).data.length,1);
   assert.equal((await call(`/requests/${next.id}/accept`,'POST',{},token)).status,409);
