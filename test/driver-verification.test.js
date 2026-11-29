@@ -140,6 +140,12 @@ test('driver verification: pending login and offers, private document review, ve
    const current=(await call('/me','GET',undefined,response.data.token)).data;
    const approval=await operator(`/driver-verifications/${current.id}/review`,'POST',{version:current.verificationVersion,decision:'APPROVE'});assert.equal(approval.status,200,JSON.stringify(approval));
   }
+  const areaDrivers=[];
+  for(const [index,district] of ['غرب','شرق','شمال','غرب','غرب'].entries())areaDrivers.push(await prisma.user.create({data:{role:'DRIVER',fullName:'امدادگر محدوده '+index,phone:'0912333000'+index,activityCity:'تهران',activityDistrict:district,isActive:true,verificationStatus:'APPROVED',services:['REPAIR']}}));
+  await prisma.assistanceRequest.create({data:{customerId:customer.id,driverId:areaDrivers[3].id,status:'ACCEPTED',service:'REPAIR',vehicleName:'پژو',vehiclePlate:'نمونه',originLat:35.7,originLng:51.4}});
+  await prisma.walletEntry.create({data:{userId:areaDrivers[4].id,mode:'live',amountToman:-1000}});
+  const suggestions=await operator('/driver-suggestions?'+new URLSearchParams({cityName:'تهران',zoneName:'مرزاداران',loadType:'onsite_repair'}));assert.equal(suggestions.status,200,JSON.stringify(suggestions));assert.equal(suggestions.data.source,'application');assert.equal(suggestions.data.items[0].id,areaDrivers[0].id);assert.ok(suggestions.data.items.some(v=>v.id===areaDrivers[2].id));assert.ok(!suggestions.data.items.some(v=>[areaDrivers[1].id,areaDrivers[3].id,areaDrivers[4].id].includes(v.id)));
+  const eastSuggestions=await operator('/driver-suggestions?'+new URLSearchParams({cityName:'تهران',zoneName:'پاسداران',loadType:'onsite_repair'}));assert.equal(eastSuggestions.status,200);assert.equal(eastSuggestions.data.items[0].id,areaDrivers[1].id);assert.ok(!eastSuggestions.data.items.some(v=>v.id===areaDrivers[0].id));
   await fs.unlink(path.join(uploads,storageKey));await fs.rmdir(uploads);
  }finally{if(server)await new Promise(r=>server.close(r));if(prisma)await prisma.$disconnect();await tcp.stop();await db.close();}
 });

@@ -3,6 +3,7 @@ const d=require('../domain');
 const fields={id:true,fullName:true,phone:true,nationalId:true,vehiclePlate:true,vehicleType:true,activityCity:true,activityDistrict:true,noDrivingLicense:true,services:true,isActive:true,identityDocumentId:true,verificationStatus:true,verificationVersion:true,verificationReviewedAt:true,verificationReviewedBy:true,verificationNote:true,createdAt:true};
 const id=z.string().uuid();
 function registerDriverReviews({app,root,prisma,config,audit,io}){
+ require('./driver-suggestions').registerDriverSuggestions({app,root,prisma});
  app.get(root+'/driver-dispatch',async(req,res)=>{
   const ids=z.string().max(2000).parse(req.query.ids||'').split(',').filter(Boolean);ids.forEach(v=>id.parse(v));
   const rows=await prisma.user.findMany({where:{id:{in:ids},role:'DRIVER',deletedAt:null},select:{id:true,isActive:true,verificationStatus:true,services:true,assignments:{where:{status:{in:['ACCEPTED','ARRIVED']}},select:{id:true},take:1}}});
