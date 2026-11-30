@@ -5,6 +5,13 @@ datasource db {
   provider = "postgresql"
   url = env("DATABASE_URL")
 }
+
+model DispatchAreaCatalog {
+  city String @id
+  version Int @default(1)
+  data Json
+  updatedAt DateTime @default(now()) @updatedAt
+}
 enum Role {
   CUSTOMER
   DRIVER
