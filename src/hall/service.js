@@ -5,16 +5,17 @@ const {createZarinpal}=require('../zarinpal');
 const {publicationDetails,details,indexFields,analyzePrices,expressEligible,defaultPlans,planSchema,bannerSchema,normalize}=require('./domain');
 const include={photos:{orderBy:{position:'asc'}},orders:{where:{status:'VERIFIED'},orderBy:{verifiedAt:'desc'}}};
 const lock=async(tx,id)=>tx.$queryRaw`SELECT id FROM "HallListing" WHERE id=${id} FOR UPDATE`;
-function listingDto(row,owned=false){
+function listingDto(row,owned=false,paymentMode='live'){
   const{ownerId,owner,draft,photos,orders,verifiedContactPhone,reviewedBy,moderationNote,...rest}=row;
-  return{...rest,...(owned?{verifiedContactPhone,reviewedBy,moderationNote,paidBoosts:[...new Set((orders||[]).flatMap(o=>orderPlans(o).map(p=>p.code)).filter(code=>['LADDER','FEATURED'].includes(code)))]}:{}),seller:owner?{fullName:owner.fullName}:undefined,priceToman:row.priceToman==null?null:Number(row.priceToman),details:owned?draft:undefined,contactPhone:row.status==='PUBLISHED'||owned?draft.contactPhone:undefined,
+  return{...rest,...(owned?{verifiedContactPhone,reviewedBy,moderationNote,paidBoosts:[...new Set((orders||[]).filter(order=>paymentMode!=='live'||order.mode==='live').flatMap(o=>orderPlans(o).map(p=>p.code)).filter(code=>['LADDER','FEATURED'].includes(code)))]}:{}),seller:owner?{fullName:owner.fullName}:undefined,priceToman:row.priceToman==null?null:Number(row.priceToman),details:owned?draft:undefined,contactPhone:row.status==='PUBLISHED'||owned?draft.contactPhone:undefined,
     fuelType:draft.fuelType,gearboxType:draft.gearboxType,chassisCondition:draft.chassisCondition,gearboxCondition:draft.gearboxCondition,location:owned?draft.location:publicLocation(draft.location),
     description:row.status==='PUBLISHED'||owned?draft.description:undefined,color:draft.color,
     photos:(photos||[]).map(p=>({id:p.id,url:`/hall/photos/${p.id}`+(owned?`?token=${p.readToken}`:'')})),
     services:(orders||[]).filter(o=>o.activatedAt&&new Date(o.activatedAt.getTime()+o.snapshot.durationHours*3600000)>new Date()).flatMap(o=>orderPlans(o).map(p=>({name:p.name,code:p.code,until:new Date(o.activatedAt.getTime()+p.durationHours*3600000),mode:o.mode}))),
   };
 }
-function createHall(prisma,config,provider=createZarinpal({...config,ZARINPAL_MODE:'sandbox'})){
+function createHall(prisma,config,provider=createZarinpal(config)){
+  const present=(row,owned=false)=>listingDto(row,owned,provider.mode);
   let boot;
   async function initialize(){
     const plans=config.HALL_PLANS_JSON===undefined?defaultPlans:JSON.parse(config.HALL_PLANS_JSON).map(p=>planSchema.parse(p));
@@ -47,7 +48,7 @@ function createHall(prisma,config,provider=createZarinpal({...config,ZARINPAL_MO
     if(row.status==='PUBLISHED')await assertContact(tx,row,data);
     if(row.status==='PUBLISHED')details.required({priceToman:true}).parse(data);
     if(row.version!==version)throw new HttpError(409,'پیش‌نویس در جای دیگری تغییر کرده است؛ دوباره آن را باز کنید.');
-    return listingDto(await tx.hallListing.update({where:{id},data:{draft:data,...indexFields(data),...(row.status==='PUBLISHED'?{status:'PENDING_REVIEW',submittedAt:new Date(),reviewedAt:null,reviewedBy:null,moderationNote:null,inspectionStatus:'NOT_INSPECTED',inspectionNote:null}:{}),version:{increment:1}},include}),true);
+    return present(await tx.hallListing.update({where:{id},data:{draft:data,...indexFields(data),...(row.status==='PUBLISHED'?{status:'PENDING_REVIEW',submittedAt:new Date(),reviewedAt:null,reviewedBy:null,moderationNote:null,inspectionStatus:'NOT_INSPECTED',inspectionNote:null}:{}),version:{increment:1}},include}),true);
   });}
   async function photosChanged(tx,row){
     await tx.hallListing.update({where:{id:row.id},data:{version:{increment:1},...(['PUBLISHED','PENDING_REVIEW'].includes(row.status)?{status:'PENDING_REVIEW',submittedAt:new Date(),reviewedAt:null,reviewedBy:null,moderationNote:null,inspectionStatus:'NOT_INSPECTED',inspectionNote:null}:{})}});
@@ -66,18 +67,18 @@ function createHall(prisma,config,provider=createZarinpal({...config,ZARINPAL_MO
   }
   async function freePublish(id,userId,planCodes=[]){await ready();return prisma.$transaction(async tx=>{
     await lock(tx,id);const row=await owned(id,userId,tx);
-    if(['PUBLISHED','PENDING_REVIEW'].includes(row.status))return listingDto(row,true);
+    if(['PUBLISHED','PENDING_REVIEW'].includes(row.status))return present(row,true);
     await editable(tx,row);await validatePublish(tx,row);
-    const paidBoosts=new Set((row.orders||[]).flatMap(o=>orderPlans(o).map(p=>p.code)));
+    const paidBoosts=new Set((row.orders||[]).filter(order=>provider.mode!=='live'||order.mode==='live').flatMap(o=>orderPlans(o).map(p=>p.code)));
     const unpaidCodes=planCodes.filter(code=>!paidBoosts.has(code));
     if(unpaidCodes.length){
       const requestedBoosts=[...new Set(unpaidCodes)].sort();
       const plans=await tx.hallPlan.findMany({where:{code:{in:requestedBoosts},active:true,kind:'BOOST'}});
       if(plans.length!==requestedBoosts.length)throw new HttpError(400,'خدمات انتخاب‌شده معتبر نیست.');
-      return listingDto(await tx.hallListing.update({where:{id},data:{status:'DRAFT',requestedBoosts,submittedAt:null,version:{increment:1}},include}),true);
+      return present(await tx.hallListing.update({where:{id},data:{status:'DRAFT',requestedBoosts,submittedAt:null,version:{increment:1}},include}),true);
     }
     const plan=await tx.hallPlan.findUnique({where:{code:'FREE'}});if(!plan?.active||plan.priceToman!==0)throw new HttpError(409,'انتشار رایگان موقتاً در دسترس نیست.');
-    return listingDto(await tx.hallListing.update({where:{id},data:{status:'PENDING_REVIEW',requestedBoosts:[],submittedAt:new Date(),reviewedAt:null,reviewedBy:null,moderationNote:null,version:{increment:1}},include}),true);
+    return present(await tx.hallListing.update({where:{id},data:{status:'PENDING_REVIEW',requestedBoosts:[],submittedAt:new Date(),reviewedAt:null,reviewedBy:null,moderationNote:null,version:{increment:1}},include}),true);
   });}
   async function estimate(data,userId){
     const current=data.year<1800?Number(new Intl.DateTimeFormat('en-US-u-ca-persian',{year:'numeric'}).formatToParts(new Date()).find(p=>p.type==='year')?.value):new Date().getUTCFullYear();
@@ -92,7 +93,7 @@ function createHall(prisma,config,provider=createZarinpal({...config,ZARINPAL_MO
       if(usingWallet)await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id} FOR UPDATE`;
       await lock(tx,id);const row=await owned(id,user.id,tx);
       const existing=await tx.hallOrder.findUnique({where:{userId_idempotencyKey:{userId:user.id,idempotencyKey:input.idempotencyKey}}});
-      if(existing){if(existing.listingId!==id||existing.planCode!==planCode||!!existing.refId?.startsWith('WALLET-')!==usingWallet)throw new HttpError(409,'شناسه پرداخت تکراری است.');return existing;}
+      if(existing){if(existing.mode!==(usingWallet?'live':provider.mode)||existing.listingId!==id||existing.planCode!==planCode||!!existing.refId?.startsWith('WALLET-')!==usingWallet)throw new HttpError(409,'شناسه پرداخت تکراری است.');return existing;}
       const action=['PUBLISHED','PENDING_REVIEW'].includes(row.status)?'UPGRADE':'PUBLISH';
       if(!['DRAFT','PUBLISHED','PENDING_REVIEW','REJECTED'].includes(row.status))throw new HttpError(409,'آگهی در وضعیت قابل انتشار نیست.');
       await validatePublish(tx,row);
@@ -106,11 +107,12 @@ function createHall(prisma,config,provider=createZarinpal({...config,ZARINPAL_MO
       if(plan.code==='EXPRESS48'&&!expressEligible(row.draft))throw new HttpError(400,'این خودرو شرایط طرح ۴۸ ساعته را ندارد.');
       const pending=await tx.hallOrder.findFirst({where:{listingId:id,status:{in:['CREATING','PENDING']}}});
       if(pending){
-        if(pending.status==='CREATING'&&Date.now()-pending.createdAt.getTime()>120000)await tx.hallOrder.update({where:{id:pending.id},data:{status:'FAILED',errorCode:'REQUEST_EXPIRED'}});
+        if(!usingWallet&&pending.mode==='sandbox'&&provider.mode==='live'){await tx.hallOrder.update({where:{id:pending.id},data:{status:'CANCELLED',errorCode:'ENVIRONMENT_CHANGED'}});await tx.featuredSlot.updateMany({where:{orderId:pending.id},data:{reservedUntil:new Date()}});}
+        else if(pending.status==='CREATING'&&Date.now()-pending.createdAt.getTime()>120000)await tx.hallOrder.update({where:{id:pending.id},data:{status:'FAILED',errorCode:'REQUEST_EXPIRED'}});
         else if(!usingWallet&&pending.planCode===plan.code)return pending;
         else throw new HttpError(409,'یک پرداخت دیگر در جریان است.');
       }
-      const bought=await tx.hallOrder.findMany({where:{listingId:id,status:'VERIFIED'}});
+      const bought=await tx.hallOrder.findMany({where:{listingId:id,status:'VERIFIED',...(provider.mode==='live'?{mode:'live'}:{})}});
       if(bought.some(o=>orderPlans(o).some(p=>codes.includes(p.code)&&(!o.activatedAt||new Date(o.activatedAt.getTime()+p.durationHours*3600000)>new Date()))))throw new HttpError(409,'این خدمت خریداری شده یا هنوز فعال است.');
       const created=await tx.hallOrder.create({data:{userId:user.id,listingId:id,listingVersion:row.version,action,planCode:plan.code,snapshot:JSON.parse(JSON.stringify(plan)),amountToman:plan.priceToman,mode:usingWallet?'live':provider.mode,idempotencyKey:input.idempotencyKey,...(usingWallet?{refId:'WALLET-'+input.idempotencyKey}:{})}});
       if(codes.includes('FEATURED'))await require('./featured-slots').reserveFeatured(tx,id,created.id,usingWallet?360:10);
@@ -155,6 +157,7 @@ function createHall(prisma,config,provider=createZarinpal({...config,ZARINPAL_MO
   async function verify(id,authority,status){
     const order=await prisma.hallOrder.findUnique({where:{id}});
     if(!order||!order.authority||order.authority!==authority)throw new HttpError(404,'پرداخت پیدا نشد.');
+    if(provider.mode==='live'&&order.mode==='sandbox')throw new HttpError(409,'این پرداخت آزمایشی است؛ یک پرداخت واقعی تازه ایجاد کنید.');
     if(['VERIFIED','REVIEW_REQUIRED'].includes(order.status))return order;
     // Cancellations are user decisions, not proof of a successful payment.
     if(status!=='OK')return prisma.$transaction(async tx=>{await lock(tx,order.listingId);const current=await tx.hallOrder.findUnique({where:{id}});if(['VERIFIED','REVIEW_REQUIRED'].includes(current.status))return current;if(orderPlans(current).some(p=>p.code==='FEATURED'))await tx.featuredSlot.updateMany({where:{orderId:id},data:{reservedUntil:new Date()}});return tx.hallOrder.update({where:{id},data:{status:'CANCELLED'}});});
@@ -167,6 +170,6 @@ function createHall(prisma,config,provider=createZarinpal({...config,ZARINPAL_MO
       return activate(tx,paid,row);
     });
   }
-  return{ready,owned,editable,photosChanged,remove,save,estimate,freePublish,checkout,verify,orderDto,listingDto};
+  return{ready,owned,editable,photosChanged,remove,save,estimate,freePublish,checkout,verify,orderDto,listingDto:present};
 }
 module.exports={createHall,listingDto,include,lock};

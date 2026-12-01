@@ -12,7 +12,7 @@ function registerHall({app,prisma,redis,config,auth,admin,limit,io,sms}){
   app.use(management,admin);
   require('./chat').registerChat({app,prisma,redis,auth,limit,io});
   const captcha=require('./captcha').createCaptcha(redis);
-  const catalog=async()=>{await service.ready();const[plans,banners]=await Promise.all([prisma.hallPlan.findMany({where:{active:true,code:{not:'URGENT'}},orderBy:{sortOrder:'asc'}}),prisma.hallBanner.findMany({where:{active:true},orderBy:[{sortOrder:'asc'},{id:'asc'}]})]);const featuredAvailability=await require('./featured-slots').featuredAvailability(prisma);return{plans:plans.map(p=>p.code==='FEATURED'?{...p,durationHours:6}:p.code==='LADDER'?{...p,name:'فوری (نردبان)'}:p),featuredAvailability,banners,paymentMode:'sandbox',walletPaymentAvailable:true,tariffNotice:'درگاه این محیط آزمایشی است؛ پرداخت با کیف پول از موجودی واقعی شما کسر می‌شود.'};};
+  const catalog=async()=>{await service.ready();const[plans,banners]=await Promise.all([prisma.hallPlan.findMany({where:{active:true,code:{not:'URGENT'}},orderBy:{sortOrder:'asc'}}),prisma.hallBanner.findMany({where:{active:true},orderBy:[{sortOrder:'asc'},{id:'asc'}]})]);const featuredAvailability=await require('./featured-slots').featuredAvailability(prisma);return{plans:plans.map(p=>p.code==='FEATURED'?{...p,durationHours:6}:p.code==='LADDER'?{...p,name:'فوری (نردبان)'}:p),featuredAvailability,banners,paymentMode:config.ZARINPAL_MODE||'sandbox',walletPaymentAvailable:true,tariffNotice:config.ZARINPAL_MODE==='live'?'پرداخت آنلاین از طریق درگاه امن زرین‌پال انجام می‌شود؛ پس از تأیید، هزینه ثبت می‌شود.':'درگاه این محیط آزمایشی است؛ پرداخت با کیف پول از موجودی واقعی شما کسر می‌شود.'};};
   app.get(root+'/catalog',async(_req,res)=>res.json(await catalog()));
   app.get(root+'/vehicles',async(req,res)=>{
     const q=z.object({q:z.string().max(100).default(''),make:z.string().max(100).optional(),model:z.string().max(100).optional()}).parse(req.query);
@@ -22,15 +22,15 @@ function registerHall({app,prisma,redis,config,auth,admin,limit,io,sms}){
     const q=pageSchema.extend({q:z.string().max(150).default(''),make:z.string().max(100).optional(),model:z.string().max(100).optional(),city:z.string().max(100).optional(),min:z.coerce.number().int().min(0).max(1000000000000).optional(),max:z.coerce.number().int().min(0).max(1000000000000).optional(),yearMin:z.coerce.number().int().min(1300).max(2100).optional(),yearMax:z.coerce.number().int().min(1300).max(2100).optional(),mileageMax:z.coerce.number().int().min(0).max(2000000).optional(),inspection:z.enum(['VERIFIED']).optional(),sort:z.enum(['newest','price_asc','price_desc','mileage']).default('newest')}).parse(req.query);
     const where={status:'PUBLISHED',OR:[{showroomId:null},{showroom:require('../showrooms/domain').publicWhere}],...(q.q?{AND:normalize(q.q).split(' ').filter(Boolean).map(word=>({searchText:{contains:word}}))}:{}),...(q.make?{makeKey:normalize(q.make)}:{}),...(q.model?{modelKey:normalize(q.model)}:{}),...(q.city?{city:{contains:q.city}}:{}),...(q.min!=null||q.max!=null?{priceToman:{...(q.min!=null?{gte:BigInt(q.min)}:{}),...(q.max!=null?{lte:BigInt(q.max)}:{})}}:{}),...(q.yearMin||q.yearMax?{year:{...(q.yearMin?{gte:q.yearMin}:{}),...(q.yearMax?{lte:q.yearMax}:{})}}:{}),...(q.mileageMax!=null?{mileage:{lte:q.mileageMax}}:{}),...(q.inspection?{inspectionStatus:q.inspection}:{})};
     const result=await require('./feed').hallFeed(prisma,where,q,include);
-    res.set('Cache-Control','no-store').json({...result,items:result.items.map(r=>listingDto(r)),featured:result.featured.map(r=>listingDto(r)),page:q.page,limit:q.limit});
+    res.set('Cache-Control','no-store').json({...result,items:result.items.map(r=>service.listingDto(r)),featured:result.featured.map(r=>service.listingDto(r)),page:q.page,limit:q.limit});
   });
   app.get(root+'/mine',auth,async(req,res)=>{
-    const q=pageSchema.parse(req.query),where={ownerId:req.user.id,status:{not:'DELETED'}};const[items,total]=await Promise.all([prisma.hallListing.findMany({where,...pagination(q),include:{...include,_count:{select:{inquiries:true}}},orderBy:{updatedAt:'desc'}}),prisma.hallListing.count({where})]);res.set('Cache-Control','no-store').json({items:items.map(r=>listingDto(r,true)),total,...q});
+    const q=pageSchema.parse(req.query),where={ownerId:req.user.id,status:{not:'DELETED'}};const[items,total]=await Promise.all([prisma.hallListing.findMany({where,...pagination(q),include:{...include,_count:{select:{inquiries:true}}},orderBy:{updatedAt:'desc'}}),prisma.hallListing.count({where})]);res.set('Cache-Control','no-store').json({items:items.map(r=>service.listingDto(r,true)),total,...q});
   });
   app.post(root+'/mine',auth,limit('hall-draft',20,3600),async(req,res)=>{
-    const draft=draftSchema.parse(req.body);res.status(201).json(listingDto(await prisma.hallListing.create({data:{ownerId:req.user.id,draft},include}),true));
+    const draft=draftSchema.parse(req.body);res.status(201).json(service.listingDto(await prisma.hallListing.create({data:{ownerId:req.user.id,draft},include}),true));
   });
-  app.get(root+'/mine/:id',auth,async(req,res)=>res.set('Cache-Control','no-store').json(listingDto(await service.owned(uuid.parse(req.params.id),req.user.id),true)));
+  app.get(root+'/mine/:id',auth,async(req,res)=>res.set('Cache-Control','no-store').json(service.listingDto(await service.owned(uuid.parse(req.params.id),req.user.id),true)));
   app.post(root+'/mine/:id/contact/otp',auth,limit('hall-contact-otp',10,3600),async(req,res)=>{
     if(req.user.role!=='CUSTOMER')throw new HttpError(403,'Customer role required');
     const id=uuid.parse(req.params.id),input=z.object({phone:require('../domain').phone}).strict().parse(req.body);
@@ -75,7 +75,7 @@ function registerHall({app,prisma,redis,config,auth,admin,limit,io,sms}){
     if(!photo||photo.listing.status!=='PUBLISHED'&&req.query.token!==photo.readToken)throw new HttpError(404,'تصویر پیدا نشد.');
     res.set({'Content-Type':photo.mimeType,'X-Content-Type-Options':'nosniff','Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','Cross-Origin-Resource-Policy':'cross-origin'});res.send(await fs.readFile(path.resolve(config.UPLOAD_DIR,photo.storageKey)));
   });
-  app.get(root+'/listings/:id',async(req,res)=>{const row=await prisma.hallListing.findFirst({where:{id:uuid.parse(req.params.id),status:'PUBLISHED',OR:[{showroomId:null},{showroom:require('../showrooms/domain').publicWhere}]},include:{...include,owner:{select:{fullName:true}}}});if(!row)throw new HttpError(404,'آگهی پیدا نشد.');res.json(listingDto(row));});
+  app.get(root+'/listings/:id',async(req,res)=>{const row=await prisma.hallListing.findFirst({where:{id:uuid.parse(req.params.id),status:'PUBLISHED',OR:[{showroomId:null},{showroom:require('../showrooms/domain').publicWhere}]},include:{...include,owner:{select:{fullName:true}}}});if(!row)throw new HttpError(404,'آگهی پیدا نشد.');res.json(service.listingDto(row));});
   app.post(root+'/listings/:id/view',limit('hall-view',100,60),async(req,res)=>{const id=uuid.parse(req.params.id);if(await redis.set('hall:view:'+id+':'+hash(req.ip+String(req.headers['user-agent'])),'1','EX',86400,'NX'))await prisma.hallListing.updateMany({where:{id,status:'PUBLISHED'},data:{viewCount:{increment:1}}});res.status(204).end();});
   app.post(root+'/listings/:id/inquiries',auth,limit('hall-inquiry',10,3600),async(req,res)=>{
     const id=uuid.parse(req.params.id),input=z.object({message:z.string().trim().min(5).max(1000),contactPhone:phone}).strict().parse(req.body);
@@ -96,11 +96,11 @@ function registerHall({app,prisma,redis,config,auth,admin,limit,io,sms}){
   app.put(management+'/plans/:code',async(req,res)=>{await service.ready();const input=planSchema.parse(req.body);if(input.code!==req.params.code)throw new HttpError(400,'کد طرح معتبر نیست.');res.json(await prisma.hallPlan.upsert({where:{code:input.code},create:input,update:input}));});
   app.post(management+'/banners',async(req,res)=>res.status(201).json(await prisma.hallBanner.create({data:bannerSchema.parse(req.body)})));
   app.put(management+'/banners/:id',async(req,res)=>res.json(await prisma.hallBanner.update({where:{id:uuid.parse(req.params.id)},data:bannerSchema.parse(req.body)})));
-  app.get(management+'/listings',async(req,res)=>{const q=pageSchema.parse(req.query);res.json({items:(await prisma.hallListing.findMany({...pagination(q),include:{...include,_count:{select:{inquiries:true}}},orderBy:{createdAt:'desc'}})).map(r=>listingDto(r,true)),total:await prisma.hallListing.count(),...q});});
+  app.get(management+'/listings',async(req,res)=>{const q=pageSchema.parse(req.query);res.json({items:(await prisma.hallListing.findMany({...pagination(q),include:{...include,_count:{select:{inquiries:true}}},orderBy:{createdAt:'desc'}})).map(r=>service.listingDto(r,true)),total:await prisma.hallListing.count(),...q});});
   app.get(management+'/orders',async(req,res)=>{const q=pageSchema.parse(req.query);res.json({items:await prisma.hallOrder.findMany({...pagination(q),orderBy:{createdAt:'desc'}}),total:await prisma.hallOrder.count(),...q});});
   app.patch(management+'/listings/:id',async(req,res)=>{
     const input=z.object({status:z.enum(['PUBLISHED','BLOCKED','SOLD']).optional(),inspectionStatus:z.enum(['NOT_INSPECTED','VERIFIED']).optional(),inspectionNote:z.string().max(2000).optional()}).strict().parse(req.body),id=uuid.parse(req.params.id);
-    const row=await prisma.$transaction(async tx=>{await lock(tx,id);const old=await tx.hallListing.findUnique({where:{id}});if(!old)throw new HttpError(404,'آگهی پیدا نشد.');if(input.status==='PUBLISHED'&&!old.publishedAt)throw new HttpError(409,'پیش‌نویس باید توسط مالک منتشر شود.');const result=await tx.hallListing.update({where:{id},data:input,include});await tx.marketAuditLog.create({data:{actor:'admin',action:'HALL_LISTING_REVIEW',entityId:id,note:JSON.stringify(input)}});return result;});res.json(listingDto(row,true));
+    const row=await prisma.$transaction(async tx=>{await lock(tx,id);const old=await tx.hallListing.findUnique({where:{id}});if(!old)throw new HttpError(404,'آگهی پیدا نشد.');if(input.status==='PUBLISHED'&&!old.publishedAt)throw new HttpError(409,'پیش‌نویس باید توسط مالک منتشر شود.');const result=await tx.hallListing.update({where:{id},data:input,include});await tx.marketAuditLog.create({data:{actor:'admin',action:'HALL_LISTING_REVIEW',entityId:id,note:JSON.stringify(input)}});return result;});res.json(service.listingDto(row,true));
   });
   app.get(management+'/plans',async(_req,res)=>{await service.ready();res.json({items:await prisma.hallPlan.findMany({orderBy:{sortOrder:'asc'}})});});
   app.put(management+'/plans/:code',async(req,res)=>{
@@ -113,7 +113,7 @@ function registerHall({app,prisma,redis,config,auth,admin,limit,io,sms}){
   });
   app.get(management+'/listings',async(req,res)=>{
     const q=pageSchema.extend({status:z.enum(['DRAFT','PUBLISHED','BLOCKED','SOLD']).optional()}).parse(req.query),where=q.status?{status:q.status}:{};
-    const[rows,total]=await Promise.all([prisma.hallListing.findMany({where,...pagination(q),include:{...include,owner:{select:{fullName:true,phone:true}}},orderBy:{updatedAt:'desc'}}),prisma.hallListing.count({where})]);res.json({items:rows.map(r=>listingDto(r,true)),total,...q});
+    const[rows,total]=await Promise.all([prisma.hallListing.findMany({where,...pagination(q),include:{...include,owner:{select:{fullName:true,phone:true}}},orderBy:{updatedAt:'desc'}}),prisma.hallListing.count({where})]);res.json({items:rows.map(r=>service.listingDto(r,true)),total,...q});
   });
   app.get(management+'/orders',async(req,res)=>{
     const q=pageSchema.parse(req.query);const[items,total]=await Promise.all([prisma.hallOrder.findMany({...pagination(q),include:{user:{select:{fullName:true,phone:true}}},orderBy:{createdAt:'desc'}}),prisma.hallOrder.count()]);res.json({items,total,...q});

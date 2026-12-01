@@ -28,7 +28,8 @@ function createGatewayPayments(prisma,config,provider=createZarinpal(config)){
       if(payment){
         const pending=await tx.gatewayCheckout.findFirst({where:{paymentId:payment.id,status:{in:['CREATING','PENDING']}}});
         if(pending){
-          if(pending.status==='CREATING'&&Date.now()-pending.createdAt.getTime()>120000)await tx.gatewayCheckout.update({where:{id:pending.id},data:{status:'FAILED',errorCode:'REQUEST_EXPIRED'}});
+          if(pending.mode==='sandbox'&&provider.mode==='live')await tx.gatewayCheckout.update({where:{id:pending.id},data:{status:'CANCELLED',errorCode:'ENVIRONMENT_CHANGED'}});
+          else if(pending.status==='CREATING'&&Date.now()-pending.createdAt.getTime()>120000)await tx.gatewayCheckout.update({where:{id:pending.id},data:{status:'FAILED',errorCode:'REQUEST_EXPIRED'}});
           else{if(pending.mode!==provider.mode)throw new HttpError(409,'Finish the existing payment attempt first');return pending;}
         }
         await tx.payment.update({where:{id:payment.id},data:{status:'GATEWAY_PENDING'}});

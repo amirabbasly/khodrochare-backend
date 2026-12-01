@@ -29,6 +29,12 @@ test('Sandbox wallet confirmation is idempotent and cannot credit the real balan
   const db=database();await db.service.verify('checkout',authority,'OK');await db.service.verify('checkout',authority,'OK');
   assert.equal(db.entries.length,1);assert.equal(db.calls(),1);const wallet=await db.service.wallet('u');assert.equal(wallet.balanceToman,0);assert.equal(wallet.sandboxBalanceToman,10000);
 });
+test('live wallet confirmation immediately credits spendable balance exactly once',async()=>{
+  const db=database('live');await db.service.verify('checkout',authority,'OK');await db.service.verify('checkout',authority,'OK');const wallet=await db.service.wallet('u');assert.equal(wallet.balanceToman,10000);assert.equal(wallet.sandboxBalanceToman,0);assert.equal(db.entries.length,1);assert.equal(db.calls(),1);
+});
+test('switching to live replaces a pending sandbox service checkout without touching wallet money',async()=>{
+ const db=database('sandbox','REQUEST');db.provider.mode='live';const checkout=await db.service.start({id:'u',phone:'09121234567'},{requestId:'r',idempotencyKey:'new-live-key'});assert.equal(db.checks[0].status,'CANCELLED');assert.equal(db.checks[0].errorCode,'ENVIRONMENT_CHANGED');assert.equal(checkout.mode,'live');assert.equal(db.entries.length,0);
+});
 test('Sandbox service payments preserve commissions but cannot produce live driver earnings',async()=>{
   const db=database('sandbox','REQUEST');await db.service.verify('checkout',authority,'OK');assert.equal(db.payment.status,'SANDBOX_VERIFIED');assert.equal(db.earnings.length,0);assert.equal(db.entries.length,0);
   const live=database('live','REQUEST');await live.service.verify('checkout',authority,'OK');await live.service.verify('checkout',authority,'OK');assert.equal(live.payment.status,'VERIFIED');assert.equal(live.earnings.length,1);assert.equal(live.earnings[0].amountToman,700000);

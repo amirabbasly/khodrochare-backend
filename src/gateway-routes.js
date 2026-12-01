@@ -29,7 +29,7 @@ function registerGateway({app,prisma,config,auth,role,limit,gatewayService}){
     if(!checkout||checkout.authority!==input.Authority)throw new HttpError(404,'Payment attempt not found');
     // Never trust callback Status as proof of money received.
     try{await service.verify(checkout.id,input.Authority,input.Status);}catch(error){if(!(error instanceof HttpError))throw error;}
-    const result=new URL('/payment/return',checkout.user.role==='DRIVER'?(config.DRIVER_APP_URL||'https://driver.khodrochare.ir'):(config.CUSTOMER_APP_URL||'https://app.khodrochare.ir'));
+    const result=new URL('/payment/return',checkout.user.role==='DRIVER'?(config.DRIVER_APP_URL||'https://safir.khodrochare.ir'):(config.CUSTOMER_APP_URL||'https://app.khodrochare.ir'));
     result.searchParams.set('checkout',checkout.id);
     res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}).redirect(303,result.href);
   });
