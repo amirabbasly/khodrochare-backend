@@ -63,15 +63,12 @@ function registerDriverReviews({app,root,prisma,config,audit,io}){
   const user=await prisma.$transaction(async tx=>{
    await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
    const old=await driver(tx,userId);if(old.verificationVersion!==input.version)throw new d.HttpError(409,'وضعیت تغییر کرده است؛ دوباره باز کنید.');
-   if(input.decision==='APPROVE'){
-    const documents=await require('../verification-documents').assertCompleteDocuments(tx,userId);
-    const doc=documents.find(item=>['NATIONAL_ID','BIRTH_CERTIFICATE'].includes(item.verificationKind));
-    if(doc&&old.identityDocumentId!==doc.id)await tx.user.update({where:{id:userId},data:{identityDocumentId:doc.id}});
-    if(!doc||!old.isActive)throw new d.HttpError(409,'برای تأیید، حساب باید فعال و مدرک هویتی متعلق به امدادگر ثبت شده باشد.');
-   }
+   const documents=await tx.document.findMany({where:{ownerId:userId},select:require('../verification-documents').documentSelect});
+   const identity=documents.find(doc=>['NATIONAL_ID','BIRTH_CERTIFICATE'].includes(doc.verificationKind));
+   const missingDocuments=[...(!identity?['NATIONAL_ID']:[]),...(!old.noDrivingLicense&&!documents.some(doc=>doc.verificationKind==='DRIVING_LICENSE')?['DRIVING_LICENSE']:[])];
    const approved=input.decision==='APPROVE';
-   const updated=await tx.user.update({where:{id:userId},data:{verificationStatus:approved?'APPROVED':'NEEDS_CORRECTION',verificationVersion:{increment:1},verificationNote:input.note||null,verificationReviewedAt:new Date(),verificationReviewedBy:req.operatorActor.name,...(!approved?{registrationNoticeSeenAt:new Date()}:{}),...(approved&&old.verificationStatus!=='APPROVED'?{verificationNoticeSeenAt:null}:{})},select:fields});
-   await audit(tx,req.operatorActor,approved?'DRIVER_APPROVE':'DRIVER_NEEDS_CORRECTION',userId,{note:input.note,version:input.version});return updated;
+   const updated=await tx.user.update({where:{id:userId},data:{...(approved?{isActive:true,...(identity?{identityDocumentId:identity.id}:{})}:{}),verificationStatus:approved?'APPROVED':'NEEDS_CORRECTION',verificationVersion:{increment:1},verificationNote:input.note||null,verificationReviewedAt:new Date(),verificationReviewedBy:req.operatorActor.name,...(!approved?{registrationNoticeSeenAt:new Date()}:{}),...(approved&&old.verificationStatus!=='APPROVED'?{verificationNoticeSeenAt:null}:{})},select:fields});
+   await audit(tx,req.operatorActor,approved?'DRIVER_APPROVE':'DRIVER_NEEDS_CORRECTION',userId,{note:input.note,version:input.version,manualApproval:approved,missingDocuments,wasActive:old.isActive});return updated;
   });res.json(user);
  });
 }

@@ -149,6 +149,7 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
     });
     res.status(204).end();
   });
+  require('./agreed-towing-price').registerAgreedTowingPrice({app,prisma,auth,role,limit});
   require('./wallet-receipts').registerWalletReceipts({app,prisma,config,auth,limit});
   require('./wallet-withdrawals').registerWalletWithdrawals({app,prisma,auth,role,limit});
   app.get('/api/v1/services/onsite',auth,(_req,res)=>res.set('Cache-Control','no-store').json(require('./onsite-services').catalog(config)));

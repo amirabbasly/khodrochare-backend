@@ -14,7 +14,7 @@ test('real wallet/payment migrations reproduce the cash 500 and fix all five ser
  const db=await PGlite.create(),tcp=new PGLiteSocketServer({db,host:'127.0.0.1',port:0});let prisma,server;
  try{
   for(const e of Prisma.dmmf.datamodel.enums)await db.exec(`CREATE TYPE "${e.name}" AS ENUM (${e.values.map(v=>`'${v.name}'`).join(',')})`);
-  const names=['User','AssistanceRequest','Payment','PaymentAttempt','DriverEarning','Outbox'];
+  const names=['OperatorAudit','User','AssistanceRequest','Payment','PaymentAttempt','DriverEarning','Outbox'];
   for(const model of Prisma.dmmf.datamodel.models.filter(m=>names.includes(m.name))){
    const columns=model.fields.filter(f=>f.kind!=='object'&&!(model.name==='Payment'&&['method','cashReportedAt'].includes(f.name))).map(f=>{
     const type=f.kind==='enum'?`"${f.type}"`:({String:'TEXT',Int:'INTEGER',BigInt:'BIGINT',Float:'DOUBLE PRECISION',Boolean:'BOOLEAN',DateTime:'TIMESTAMP(3)',Json:'JSONB'}[f.type]);if(!type)return null;
@@ -83,6 +83,16 @@ test('real wallet/payment migrations reproduce the cash 500 and fix all five ser
    const done=await call(request.id,'/status',{status:'COMPLETED'},'driver','PATCH');assert.equal(done.status,200,JSON.stringify(done.data));assert.equal(done.data.status,'COMPLETED');
    assert.equal(await prisma.driverEarning.count({where:{paymentId:paid.id}}),1);
   }
+  const negotiated=await job('TOWING',{priceToman:null,status:'ACCEPTED',pricingBreakdown:{vehicleGroup:'GROUP_5',transportKind:'FLATBED',requiresAgreement:true}});
+  assert.equal((await call(negotiated.id,'/agreed-price',{amountToman:5000000})).status,409);
+  await prisma.assistanceRequest.update({where:{id:negotiated.id},data:{status:'ARRIVED'}});
+  assert.equal((await call(negotiated.id,'/agreed-price',{amountToman:5000000},'other')).status,404);
+  assert.equal((await call(negotiated.id,'/agreed-price',{amountToman:5000000},'customer')).status,403);
+  assert.equal((await call(negotiated.id,'/agreed-price',{amountToman:-1})).status,400);
+  const agreement=await call(negotiated.id,'/agreed-price',{amountToman:5000000});assert.equal(agreement.status,200,JSON.stringify(agreement));assert.equal(agreement.data.priceToman,5000000);assert.equal(agreement.data.pricingBreakdown.requiresAgreement,false);
+  assert.equal((await call(negotiated.id,'/agreed-price',{amountToman:5000000})).status,200);assert.equal((await call(negotiated.id,'/agreed-price',{amountToman:6000000})).status,409);
+  assert.equal(await prisma.operatorAudit.count({where:{targetId:negotiated.id,action:'TOWING_PRICE_AGREED'}}),1);
+  assert.equal((await call(negotiated.id,'/commission-confirm')).status,200);const negotiatedPayment=await prisma.payment.findUnique({where:{requestId:negotiated.id}});assert.equal(negotiatedPayment.amountToman,5000000);assert.equal(negotiatedPayment.commissionToman,1000000);assert.equal(negotiatedPayment.driverShareToman,4000000);assert.equal((await call(negotiated.id,'/status',{status:'COMPLETED'},'driver','PATCH')).status,200);
   const free=await job('PERIODIC_SERVICE',{priceToman:0,partsApprovedToman:0});assert.equal((await call(free.id,'/commission-confirm')).status,200);
   const freePayment=await prisma.payment.findUnique({where:{requestId:free.id}});assert.equal(freePayment.method,'FREE');assert.equal(freePayment.amountToman,0);assert.equal(await prisma.walletEntry.count({where:{paymentId:freePayment.id}}),0);
   assert.equal((await call(free.id,'/status',{status:'COMPLETED'},'driver','PATCH')).status,200);

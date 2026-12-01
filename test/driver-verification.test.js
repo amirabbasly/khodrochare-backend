@@ -73,6 +73,7 @@ test('driver verification: pending login and offers, private document review, ve
   async function operator(route,method='GET',body){const routeUrl='/api/v1/operator'+route,timestamp=String(Date.now()),nonce=randomUUID();const r=await fetch(url.replace('/api/v1','')+routeUrl,{method,headers:{'Content-Type':'application/json','X-Operator-Time':timestamp,'X-Operator-Nonce':nonce,'X-Operator-Actor':actor,'X-Operator-Signature':bridgeSignature(secret,method,routeUrl,timestamp,nonce,actor,body)},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json()};}
   assert.equal((await call('/operator/driver-verifications')).status,401);
   const list=await operator('/driver-verifications');assert.equal(list.status,200);assert.equal(list.data.items.length,3);
+  const inactiveManual=await prisma.user.create({data:{role:'DRIVER',fullName:'Manual driver',phone:'09120000998',isActive:false,services:['TOWING']}});const manuallyReviewed=await operator(`/driver-verifications/${inactiveManual.id}/review`,'POST',{version:0,decision:'APPROVE'});assert.equal(manuallyReviewed.status,200);assert.equal(manuallyReviewed.data.isActive,true);assert.equal(manuallyReviewed.data.verificationStatus,'APPROVED');const manualAudit=await prisma.operatorAudit.findFirst({where:{targetId:inactiveManual.id,action:'DRIVER_APPROVE'}});assert.deepEqual(manualAudit.details.missingDocuments,['NATIONAL_ID','DRIVING_LICENSE']);assert.equal(manualAudit.details.wasActive,false);
   const detail=await operator(`/driver-verifications/${driver.id}`);assert.equal(detail.data.documents[0].id,doc.id);assert.equal(detail.data.user.passwordHash,undefined);
   assert.equal((await operator(`/driver-verifications/${other.id}/documents/${doc.id}`)).status,404);
   assert.equal((await operator(`/driver-verifications/${driver.id}/documents/${doc.id}`)).data.image,'data:image/png;base64,'+png.toString('base64'));
@@ -80,13 +81,13 @@ test('driver verification: pending login and offers, private document review, ve
   assert.equal((await operator(`/driver-verifications/${driver.id}/documents/${legacyOwned.id}/kind`,'PATCH',{version:0,kind:'NATIONAL_ID'})).status,409);
   const classified=await operator(`/driver-verifications/${other.id}/documents/${legacyOwned.id}/kind`,'PATCH',{version:0,kind:'NATIONAL_ID'});assert.equal(classified.status,200);assert.equal(classified.data.identityDocumentId,legacyOwned.id);
   assert.equal((await prisma.document.findUnique({where:{id:legacyOwned.id}})).verificationKind,'NATIONAL_ID');
-  assert.equal((await operator(`/driver-verifications/${other.id}/review`,'POST',{version:classified.data.verificationVersion,decision:'APPROVE'})).status,409);
+  assert.equal((await operator(`/driver-verifications/${other.id}/review`,'POST',{version:classified.data.verificationVersion,decision:'APPROVE'})).status,200);
   assert.equal((await operator(`/driver-verifications/${other.id}/review`,'POST',{version:0,decision:'APPROVE'})).status,409);
   let reviewed=await operator(`/driver-verifications/${driver.id}/review`,'POST',{version:0,decision:'NEEDS_CORRECTION',note:'تماس برای اصلاح اطلاعات'});assert.equal(reviewed.status,200);assert.equal(reviewed.data.verificationStatus,'NEEDS_CORRECTION');
   assert.equal((await call(`/requests/${job.id}/accept`,'POST',{},token)).status,403);
   const profile={version:reviewed.data.verificationVersion,fullName:'امدادگر ویرایش‌شده',phone:driver.phone,nationalId:driver.nationalId,activityCity:'مشهد',activityDistrict:'بخش مرکزی',vehicleType:'نیسان',vehiclePlate:'12 ب 345',services:['REPAIR']};
   assert.equal((await call('/me/verification-documents/submit','POST',{},token)).status,409);
-  assert.equal((await operator(`/driver-verifications/${driver.id}/review`,'POST',{version:reviewed.data.verificationVersion,decision:'APPROVE'})).status,409);
+  const manualApprove=await operator(`/driver-verifications/${driver.id}/review`,'POST',{version:reviewed.data.verificationVersion,decision:'APPROVE'});assert.equal(manualApprove.status,200);reviewed=await operator(`/driver-verifications/${driver.id}/review`,'POST',{version:manualApprove.data.verificationVersion,decision:'NEEDS_CORRECTION',note:'تماس برای اصلاح اطلاعات'});assert.equal(reviewed.status,200);
   for(const kind of ['BIRTH_CERTIFICATE','DRIVING_LICENSE','VEHICLE_OWNERSHIP']){
    const refToken=randomUUID()+randomUUID(),file=await prisma.document.create({data:{storageKey:randomUUID(),mimeType:'image/png',uploadTokenHash:d.hash(refToken)}});
    const result=await call('/me/verification-documents','POST',{kind,document:{id:file.id,token:refToken},...(kind==='VEHICLE_OWNERSHIP'?{vehicleEvidenceType:'INSURANCE'}:{})},token);assert.equal(result.status,204);
@@ -117,7 +118,7 @@ test('driver verification: pending login and offers, private document review, ve
   assert.equal((await call('/drivers/requests/available','GET',undefined,token)).data.length,1);
   assert.equal((await call(`/requests/${next.id}/accept`,'POST',{},token)).status,409);
   const assignJob=await prisma.assistanceRequest.create({data:{customerId:customer.id,service:'REPAIR',vehicleName:'پژو',vehiclePlate:'12 ب 345',originLat:35.7,originLng:51.4,priceToman:800000,operatorConfirmedAt:new Date()}});
-  assert.equal((await operator(`/requests/${assignJob.id}/assign`,'POST',{driverId:other.id})).status,409);
+  assert.equal((await operator(`/requests/${assignJob.id}/assign`,'POST',{driverId:other.id})).status,200);
   assert.equal((await operator(`/requests/${assignJob.id}/assign`,'POST',{driverId:driver.id})).status,409);
   await prisma.walletEntry.create({data:{userId:driver.id,amountToman:paid.commissionToman,mode:'live'}});
   assert.equal((await call(`/requests/${next.id}/accept`,'POST',{},token)).status,200);
