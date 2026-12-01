@@ -13,7 +13,7 @@ test('real receipt/spending migrations: Hall wallet mode regression, image-only 
  const db=await PGlite.create(),tcp=new PGLiteSocketServer({db,host:'127.0.0.1',port:0});let prisma,server,uploads;
  try{
   for(const e of Prisma.dmmf.datamodel.enums)await db.exec(`CREATE TYPE "${e.name}" AS ENUM (${e.values.map(v=>`'${v.name}'`).join(',')})`);
-  const names=['User','Document','Vehicle','Payment','PaymentAttempt','AssistanceRequest','DriverEarning','GatewayCheckout','WalletEntry','OperatorAudit','Outbox','HallOrder','HallListing','HallPlan','HallPhoto','HallBanner'];
+  const names=['WalletWithdrawal','WalletBankCard','User','Document','Vehicle','Payment','PaymentAttempt','AssistanceRequest','DriverEarning','GatewayCheckout','WalletEntry','OperatorAudit','Outbox','HallOrder','HallListing','HallPlan','HallPhoto','HallBanner'];
   for(const model of Prisma.dmmf.datamodel.models.filter(m=>names.includes(m.name))){
    const columns=model.fields.filter(f=>f.kind!=='object').map(f=>{
     const type=f.kind==='enum'?`"${f.type}"`:({String:'TEXT',Int:'INTEGER',BigInt:'BIGINT',Float:'DOUBLE PRECISION',Boolean:'BOOLEAN',DateTime:'TIMESTAMP(3)',Json:'JSONB'}[f.type]);if(!type)return null;

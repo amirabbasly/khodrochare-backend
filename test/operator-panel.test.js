@@ -17,7 +17,7 @@ test('real migration/Prisma/HTTP: signed operator actions, safe dispatch, user c
  try{
   // Use the generated Prisma model for the baseline fixture; apply the real new
   // migration. Geography is not queried by this management module.
-  const names=new Set(['User','Session','CustomerOtpChallenge','AssistanceRequest','Payment','PaymentAttempt','GatewayCheckout','DriverEarning','Outbox','HallListing','HallPhoto','HallOrder','HallPlan','Vehicle','MaintenanceRecord','WalletDebit','WalletEntry','SupportTicket','UserLocation','DriverLocation']);
+  const names=new Set(['WalletWithdrawal','WalletBankCard','User','Session','CustomerOtpChallenge','AssistanceRequest','Payment','PaymentAttempt','GatewayCheckout','DriverEarning','Outbox','HallListing','HallPhoto','HallOrder','HallPlan','Vehicle','MaintenanceRecord','WalletDebit','WalletEntry','SupportTicket','UserLocation','DriverLocation']);
   const added={Payment:['method','cashReportedAt'],WalletEntry:['receiptId','paymentId'],User:['isActive'],AssistanceRequest:['operatorConfirmedAt','operatorActorId','operatorActorName','operatorNotes'],HallListing:['submittedAt','reviewedAt','reviewedBy','moderationNote'],HallPlan:['originalPriceToman']};
   for(const e of Prisma.dmmf.datamodel.enums)await db.exec(`CREATE TYPE "${e.name}" AS ENUM (${e.values.map(v=>`'${v.name}'`).join(',')})`);
   for(const model of Prisma.dmmf.datamodel.models.filter(m=>names.has(m.name))){

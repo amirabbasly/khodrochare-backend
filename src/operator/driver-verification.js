@@ -31,6 +31,19 @@ function registerDriverReviews({app,root,prisma,config,audit,io}){
   await audit(prisma,req.operatorActor,'DRIVER_DOCUMENT_VIEW',user.id,{documentId:doc.id});
   res.set('Cache-Control','no-store').json({id:doc.id,image:`data:${mimeType};base64,${buffer.toString('base64')}`});
  });
+ app.patch(root+'/driver-verifications/:id/documents/:documentId/kind',async(req,res)=>{
+  const userId=id.parse(req.params.id),documentId=id.parse(req.params.documentId),input=z.object({version:z.number().int().nonnegative(),kind:z.enum(['NATIONAL_ID','BIRTH_CERTIFICATE'])}).strict().parse(req.body);
+  const updated=await prisma.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
+   const user=await driver(tx,userId);if(user.verificationVersion!==input.version)throw new d.HttpError(409,'اطلاعات تغییر کرده است؛ دوباره دریافت کنید.');
+   const doc=await tx.document.findFirst({where:{id:documentId,ownerId:userId}});
+   if(!doc||!['LEGACY_IDENTITY',null].includes(doc.verificationKind))throw new d.HttpError(409,'فقط نوع مدرک قدیمی متعلق به همین امدادگر قابل تعیین است.');
+   if(await tx.document.findFirst({where:{ownerId:userId,verificationKind:{in:['NATIONAL_ID','BIRTH_CERTIFICATE']}}}))throw new d.HttpError(409,'مدرک هویتی معتبر دیگری ثبت شده است؛ همان مدرک را بررسی کنید.');
+   await tx.document.update({where:{id:documentId},data:{verificationKind:input.kind}});
+   const result=await tx.user.update({where:{id:userId},data:{identityDocumentId:documentId,verificationVersion:{increment:1}},select:fields});
+   await audit(tx,req.operatorActor,'DRIVER_DOCUMENT_CLASSIFY',userId,{documentId,kind:input.kind,version:input.version});return result;
+  });res.json(updated);
+ });
  app.patch(root+'/driver-verifications/:id/profile',async(req,res)=>{
   const userId=id.parse(req.params.id);
   const input=z.object({version:z.number().int().nonnegative(),fullName:d.driverRegistration.shape.fullName,phone:d.phone,nationalId:d.driverRegistration.shape.nationalId,vehicleType:d.driverRegistration.shape.vehicleType,vehiclePlate:d.driverRegistration.shape.vehiclePlate,activityCity:d.driverRegistration.shape.activityCity,activityDistrict:d.driverRegistration.shape.activityDistrict,services:d.driverRegistration.shape.services}).strict().parse(req.body);
@@ -51,8 +64,9 @@ function registerDriverReviews({app,root,prisma,config,audit,io}){
    await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
    const old=await driver(tx,userId);if(old.verificationVersion!==input.version)throw new d.HttpError(409,'وضعیت تغییر کرده است؛ دوباره باز کنید.');
    if(input.decision==='APPROVE'){
-    const doc=old.identityDocumentId&&await tx.document.findFirst({where:{id:old.identityDocumentId,ownerId:userId}});
-    await require('../verification-documents').assertCompleteDocuments(tx,userId);
+    const documents=await require('../verification-documents').assertCompleteDocuments(tx,userId);
+    const doc=documents.find(item=>['NATIONAL_ID','BIRTH_CERTIFICATE'].includes(item.verificationKind));
+    if(doc&&old.identityDocumentId!==doc.id)await tx.user.update({where:{id:userId},data:{identityDocumentId:doc.id}});
     if(!doc||!old.isActive)throw new d.HttpError(409,'برای تأیید، حساب باید فعال و مدرک هویتی متعلق به امدادگر ثبت شده باشد.');
    }
    const approved=input.decision==='APPROVE';

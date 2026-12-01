@@ -19,7 +19,9 @@ async function assertDeletable(db, userId) {
 }
 
 async function eraseCustomer(tx, user, at) {
+  if(tx.walletWithdrawal&&await tx.walletWithdrawal.findFirst({where:{userId:user.id,status:'PENDING'}}))throw new HttpError(409,'درخواست برداشت در انتظار تسویه است؛ ابتدا آن را تعیین تکلیف کنید.');
   await assertDeletable(tx, user.id);
+  if(tx.walletBankCard)await tx.walletBankCard.deleteMany({where:{userId:user.id}});
   const documents = await tx.document.findMany({ where: { OR: [{ ownerId: user.id }, { vehicle: { userId: user.id } }] }, select: { id: true, storageKey: true } });
   const photos = await tx.hallPhoto.findMany({ where: { listing: { ownerId: user.id } }, select: { storageKey: true } });
   const showroomPhotos=tx.showroomPhoto?await tx.showroomPhoto.findMany({where:{showroom:{ownerId:user.id}},select:{storageKey:true}}):[];

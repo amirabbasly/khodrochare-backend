@@ -1,0 +1,9 @@
+const {test}=require('node:test'),assert=require('node:assert/strict');const express=require('express');
+test('wallet QR HTTP encodes the owned gateway checkout and does not report an unverified payment as paid',async()=>{
+ const app=express();app.use(express.json());let calls=0;const url='https://sandbox.zarinpal.com/pg/StartPay/S'+'a'.repeat(35);
+ require('../src/gateway-routes').registerGateway({app,config:{},prisma:{},auth:(req,res,next)=>{if(req.headers.authorization!=='Bearer owner')return res.status(401).json({error:'Unauthorized'});req.user={id:'owner'};next();},role:()=> (_req,_res,next)=>next(),limit:()=> (_req,_res,next)=>next(),gatewayService:{start:async(user,input)=>{assert.equal(user.id,'owner');assert.equal(input.amountToman,50000);calls++;return{url,status:'PENDING',mode:'sandbox'};}}});
+ app.use((e,_req,res,_next)=>res.status(e.name==='ZodError'?400:500).json({error:e.message}));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+ try{const path=`http://127.0.0.1:${server.address().port}/api/v1/wallet/topups/qr`,body={amountToman:50000,idempotencyKey:require('node:crypto').randomUUID()};const post=(body,token='owner')=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
+  assert.equal((await post(body,'wrong')).status,401);assert.equal((await post({...body,amountToman:-1})).status,400);const response=await post(body);assert.equal(response.status,201);const result=await response.json();assert.equal(result.url,url);assert.equal(result.mode,'sandbox');assert.ok(result.svg.startsWith('<svg'));assert.match(result.svg,/viewBox="0 0 \d+ \d+"/);assert.ok(result.svg.length>1000);assert.equal(calls,1);assert.equal(result.status,undefined);
+ }finally{await new Promise(r=>server.close(r));}
+});

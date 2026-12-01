@@ -12,7 +12,7 @@ test('driver verification: pending login and offers, private document review, ve
  const db=await PGlite.create(),tcp=new PGLiteSocketServer({db,host:'127.0.0.1',port:0});let prisma,server;
  try{
   for(const e of Prisma.dmmf.datamodel.enums)await db.exec(`CREATE TYPE "${e.name}" AS ENUM (${e.values.map(v=>`'${v.name}'`).join(',')})`);
-  const names=['User','Document','Session','CustomerOtpChallenge','Vehicle','AssistanceRequest','Payment','PaymentAttempt','WalletDebit','WalletEntry','DriverEarning','Outbox','GatewayCheckout','OperatorAudit','UserLocation','DriverLocation'];
+  const names=['WalletWithdrawal','WalletBankCard','User','Document','Session','CustomerOtpChallenge','Vehicle','AssistanceRequest','Payment','PaymentAttempt','WalletDebit','WalletEntry','DriverEarning','Outbox','GatewayCheckout','OperatorAudit','UserLocation','DriverLocation'];
   for(const model of Prisma.dmmf.datamodel.models.filter(m=>names.includes(m.name))){
    const columns=model.fields.filter(f=>f.kind!=='object'&&!(model.name==='Document'&&['verificationKind','vehicleEvidenceType'].includes(f.name))&&!(model.name==='User'&&['verificationStatus','verificationVersion','verificationReviewedAt','verificationReviewedBy','verificationNote','registrationNoticeSeenAt','verificationNoticeSeenAt'].includes(f.name))).map(f=>{
     const type=f.kind==='enum'?`"${f.type}"`:({String:'TEXT',Int:'INTEGER',BigInt:'BIGINT',Float:'DOUBLE PRECISION',Boolean:'BOOLEAN',DateTime:'TIMESTAMP(3)',Json:'JSONB'}[f.type]);if(!type)return null;
@@ -58,6 +58,7 @@ test('driver verification: pending login and offers, private document review, ve
   assert.equal(registered.data.user.documents.filter(doc=>doc.verificationKind).length,4);
   assert.equal(registered.status,201,JSON.stringify(registered));assert.equal(registered.data.user.verificationStatus,'PENDING');assert.equal(registered.data.user.registrationNoticeSeenAt,null);assert.equal((await call('/me','GET',undefined,registered.data.token)).status,200);
   assert.equal((await prisma.document.findUnique({where:{id:registrationDoc.id}})).ownerId,registered.data.user.id);
+  await prisma.user.update({where:{id:driver.id},data:{identityDocumentId:null}});
   const login=await call('/auth/drivers/login','POST',{phone:driver.phone,password:'driverPassword123'});assert.equal(login.status,200);assert.equal(login.data.user.verificationStatus,'PENDING');assert.equal(login.data.user.registrationNoticeSeenAt,null);const token=login.data.token;
   const me=await call('/me','GET',undefined,token);assert.equal(me.status,200);assert.equal(me.data.passwordHash,undefined);
   const job=await prisma.assistanceRequest.create({data:{customerId:customer.id,service:'REPAIR',vehicleName:'پژو',vehiclePlate:'12 ب 345',originLat:35.7,originLng:51.4,priceToman:800000}});
@@ -75,6 +76,11 @@ test('driver verification: pending login and offers, private document review, ve
   const detail=await operator(`/driver-verifications/${driver.id}`);assert.equal(detail.data.documents[0].id,doc.id);assert.equal(detail.data.user.passwordHash,undefined);
   assert.equal((await operator(`/driver-verifications/${other.id}/documents/${doc.id}`)).status,404);
   assert.equal((await operator(`/driver-verifications/${driver.id}/documents/${doc.id}`)).data.image,'data:image/png;base64,'+png.toString('base64'));
+  const legacyOwned=await prisma.document.create({data:{ownerId:other.id,storageKey:randomUUID(),mimeType:'image/png',verificationKind:'LEGACY_IDENTITY'}});
+  assert.equal((await operator(`/driver-verifications/${driver.id}/documents/${legacyOwned.id}/kind`,'PATCH',{version:0,kind:'NATIONAL_ID'})).status,409);
+  const classified=await operator(`/driver-verifications/${other.id}/documents/${legacyOwned.id}/kind`,'PATCH',{version:0,kind:'NATIONAL_ID'});assert.equal(classified.status,200);assert.equal(classified.data.identityDocumentId,legacyOwned.id);
+  assert.equal((await prisma.document.findUnique({where:{id:legacyOwned.id}})).verificationKind,'NATIONAL_ID');
+  assert.equal((await operator(`/driver-verifications/${other.id}/review`,'POST',{version:classified.data.verificationVersion,decision:'APPROVE'})).status,409);
   assert.equal((await operator(`/driver-verifications/${other.id}/review`,'POST',{version:0,decision:'APPROVE'})).status,409);
   let reviewed=await operator(`/driver-verifications/${driver.id}/review`,'POST',{version:0,decision:'NEEDS_CORRECTION',note:'تماس برای اصلاح اطلاعات'});assert.equal(reviewed.status,200);assert.equal(reviewed.data.verificationStatus,'NEEDS_CORRECTION');
   assert.equal((await call(`/requests/${job.id}/accept`,'POST',{},token)).status,403);
@@ -89,7 +95,9 @@ test('driver verification: pending login and offers, private document review, ve
   const submitted=await call('/me/verification-documents/submit','POST',{},token);assert.equal(submitted.status,200);assert.equal(submitted.data.verificationStatus,'PENDING');profile.version=submitted.data.verificationVersion;
   const edited=await operator(`/driver-verifications/${driver.id}/profile`,'PATCH',profile);assert.equal(edited.status,200);assert.equal(edited.data.activityCity,'مشهد');
   assert.equal((await operator(`/driver-verifications/${driver.id}/review`,'POST',{version:0,decision:'APPROVE'})).status,409);
+  await prisma.user.update({where:{id:driver.id},data:{identityDocumentId:null}});
   reviewed=await operator(`/driver-verifications/${driver.id}/review`,'POST',{version:edited.data.verificationVersion,decision:'APPROVE'});assert.equal(reviewed.status,200);assert.equal(reviewed.data.verificationStatus,'APPROVED');
+  assert.ok((await prisma.user.findUnique({where:{id:driver.id}})).identityDocumentId);
   const approved=await call('/me','GET',undefined,token);assert.equal(approved.data.verificationStatus,'APPROVED');assert.equal(approved.data.verificationNoticeSeenAt,null);
   const welcome=await call('/me/verification-notices/approval','POST',{},token);assert.ok(welcome.data.verificationNoticeSeenAt);assert.equal((await call('/me/verification-notices/approval','POST',{},token)).data.verificationNoticeSeenAt,welcome.data.verificationNoticeSeenAt);
   const unchanged=await call('/me/verification-documents/submit','POST',{},token);assert.equal(unchanged.data.verificationStatus,'APPROVED');assert.equal(unchanged.data.verificationVersion,reviewed.data.verificationVersion);

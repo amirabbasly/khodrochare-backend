@@ -32,6 +32,8 @@ enum RequestStatus {
   CANCELLED
 }
 model User {
+  walletBankCard WalletBankCard?
+  walletWithdrawals WalletWithdrawal[]
   affiliation DriverAffiliation?
   showroomAccount ShowroomAccount?
   importRequests ImportRequest[]
@@ -248,7 +250,36 @@ model GatewayCheckout {
   @@index([paymentId,status])
   @@index([userId,createdAt])
 }
+model WalletWithdrawal {
+  entries WalletEntry[]
+  user User @relation(fields:[userId],references:[id])
+  id String @id @default(uuid())
+  userId String
+  idempotencyKey String
+  amountToman Int
+  cardNumber String
+  accountName String
+  status String @default("PENDING")
+  bankReference String? @unique
+  reviewNote String?
+  reviewedAt DateTime?
+  reviewedBy String?
+  createdAt DateTime @default(now())
+  @@unique([userId,idempotencyKey])
+  @@index([status,createdAt])
+}
+model WalletBankCard {
+  user User @relation(fields:[userId],references:[id])
+  userId String @id
+  cardNumber String
+  accountName String
+  updatedAt DateTime @default(now()) @updatedAt
+}
 model WalletEntry {
+  kind String @default("TOPUP")
+  withdrawalId String?
+  withdrawal WalletWithdrawal? @relation(fields:[withdrawalId],references:[id])
+  @@unique([withdrawalId,kind])
   id String @id @default(uuid())
   userId String
   user User @relation(fields:[userId],references:[id])

@@ -150,11 +150,12 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
     res.status(204).end();
   });
   require('./wallet-receipts').registerWalletReceipts({app,prisma,config,auth,limit});
+  require('./wallet-withdrawals').registerWalletWithdrawals({app,prisma,auth,role,limit});
   app.get('/api/v1/services/onsite',auth,(_req,res)=>res.set('Cache-Control','no-store').json(require('./onsite-services').catalog(config)));
   app.post('/api/v1/services/onsite/:service/estimate',auth,role('CUSTOMER'),limit('onsite-estimate',60,60),async(req,res)=>res.json(require('./onsite-services').estimate(req.params.service,require('./onsite-services').estimateSchema.parse(req.body),config)));
   app.post('/api/v1/requests/:id/payment/cash',auth,role('CUSTOMER'),async(req,res)=>{z.object({confirmed:z.literal(true)}).strict().parse(req.body);res.json(require('./gateway-payments').safePayment(await cashPayments.report(req.params.id,req.user.id),config.ZARINPAL_MODE));});
   app.post('/api/v1/requests/:id/payment/cash/confirm',auth,role('DRIVER'),async(req,res)=>{z.object({confirmed:z.literal(true)}).strict().parse(req.body);res.json(require('./gateway-payments').safePayment(await cashPayments.confirm(req.params.id,req.user.id,{allowUnreported:true}),config.ZARINPAL_MODE));});
-  app.post('/api/v1/requests/towing/estimate', auth, role('CUSTOMER'), limit('estimate', 40, 60), async (req, res) => res.json(await s.estimateTowing(d.towing.parse(req.body))));
+  app.post('/api/v1/requests/towing/estimate', auth, role('CUSTOMER'), limit('estimate', 40, 60), async (req, res) => res.json(await s.estimateTowing(d.towing.omit({vehiclePlate:true}).extend({vehiclePlate:d.towing.shape.vehiclePlate.optional()}).parse(req.body))));
   app.post('/api/v1/requests/:id/parts-quote', auth, role('DRIVER'), async (req, res) => {
     const { amountToman } = z.object({ amountToman: z.number().int().min(0).max(1000000000) }).strict().parse(req.body);
     const request = await prisma.$transaction(async tx => {
@@ -304,6 +305,7 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
     if (req.path.includes('/market') && err.code === 'P2025') return res.status(404).json({ error: 'Market record not found' });
     if (req.path.includes('/market') && err.code === 'P2003') return res.status(400).json({ error: 'Invalid market reference' });
     if(err.code==='P2002'&&req.path.includes('/receipts'))return res.status(409).json({error:'تصویر رسید یا شماره پیگیری بانکی قبلاً ثبت شده است.'});
+    if(err.code==='P2002'&&req.path.includes('/withdrawals'))return res.status(409).json({error:'شماره پیگیری بانکی قبلاً برای یک برداشت ثبت شده است.'});
     if (err.code === 'P2002') return res.status(409).json({ error: req.path.includes('payment') || req.path.includes('wallet') ? 'Payment attempt already exists' : 'Phone or national ID already registered for this role' });
     if (err instanceof multer.MulterError) return res.status(400).json({ error: err.message });
     const status = err.status >= 400 && err.status < 500 ? err.status : err.status === 503 ? 503 : err instanceof d.HttpError && err.status === 502 ? 502 : 500;

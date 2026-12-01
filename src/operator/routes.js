@@ -16,6 +16,7 @@ function registerOperator({app,prisma,redis,config,io,limit}){
  const audit=(tx,actor,action,targetId,details={})=>tx.operatorAudit.create({data:{id:randomUUID(),actorId:actor.id,actorRole:actor.role,actorName:actor.name,action,targetId,details}});
  require('./account-deletion').registerAccountDeletion({app,root,prisma,config,io,audit});
  require('./driver-verification').registerDriverReviews({app,root,prisma,config,audit,io});
+ require('../wallet-withdrawals').registerWithdrawalReview({app,root,prisma,audit});
  require('../showrooms/operator').registerShowroomReview({app,root,prisma,audit,config});
  require('../import-requests').registerImportReview({app,root,prisma});
  require('./locations').registerRequestLocations({app,root,prisma,config,id});
