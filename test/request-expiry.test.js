@@ -29,7 +29,7 @@ test('actual expiry migration and PostgreSQL sweep preserve history, protect ass
     for (const [id, status, driverId, age] of [['old', 'PENDING', null, lifetime + 1], ['boundary', 'PENDING', null, lifetime], ['fresh', 'PENDING', null, lifetime - 1], ['accepted', 'ACCEPTED', 'driver', lifetime * 2], ['assigned', 'PENDING', 'driver', lifetime * 2], ['cancelled', 'CANCELLED', null, lifetime * 2]]) {
       await db.query('INSERT INTO "AssistanceRequest" VALUES ($1,$2,$3,$4,$4)', [id, status, driverId, new Date(now - age).toISOString()]);
     }
-    await db.exec('ALTER TABLE "AssistanceRequest" ADD COLUMN "operatorConfirmedAt" TIMESTAMPTZ');
+    await db.exec('ALTER TABLE "AssistanceRequest" ADD COLUMN "operatorConfirmedAt" TIMESTAMPTZ, ADD COLUMN "reservationRequiredToman" INTEGER NOT NULL DEFAULT 0');
     await db.query(`INSERT INTO "Payment" VALUES ('old','VERIFIED')`);
     let failOutbox = false;
     const prisma = { $transaction: callback => db.transaction(async connection => callback({

@@ -16,6 +16,7 @@ for (const client of [redis, jobsRedis]) client.on('error', err => console.error
 let app;
 const server = http.createServer((req, res) => app(req, res));
 const io = new Server(server, { cors: { origin: config.origins, credentials: true }, maxHttpBufferSize: 16384, allowRequest: (req, done) => done(null, !req.headers.origin || config.origins.includes(req.headers.origin)) });
+const push=require('./push-notifications').createPushNotifications(prisma,config);
 const services = createServices({ prisma, redis, config, io });
 app = createApp({ prisma, redis, config, io, services });
 
@@ -30,6 +31,7 @@ const worker = new Worker('request-events', async job => {
   if (!request) return;
   io.to(`user:${request.customerId}`).emit('request:updated', request);
   if (request.driverId) io.to(`user:${request.driverId}`).emit('request:updated', request);
+  await push.processRequest(request);
   // Clients use the authorized available-request endpoint to retrieve matching jobs.
   await prisma.outbox.update({ where: { id: event.id }, data: { publishedAt: new Date() } });
 }, { connection: jobsRedis, concurrency: 5 });
@@ -45,6 +47,8 @@ async function dispatch() {
   } catch (e) { console.error('Outbox:', e.message); }
   finally { dispatching = false; }
 }
+let pushTimer,pushing=null;
+function sendPush(){if(pushing)return pushing;pushing=push.flush().catch(error=>console.error('Push delivery:',error.code||'FAILED')).finally(()=>{pushing=null;});return pushing;}
 let timer, expiryTimer, otpCleanupTimer, otpCleaning = null, expiring = null;
 function cleanupOtps() {
   if (otpCleaning) return otpCleaning;
@@ -64,6 +68,7 @@ async function start() {
   void cleanupOtps();
   otpCleanupTimer = setInterval(cleanupOtps, 3600000);
   timer = setInterval(dispatch, 2000);
+  pushTimer=setInterval(sendPush,2000);
   server.listen(config.PORT, '0.0.0.0', () => console.log(`API listening on ${config.PORT}`));
 }
 let closing = false;
@@ -71,12 +76,14 @@ async function stop() {
   if (closing) return;
   closing = true;
   clearInterval(timer);
+  clearInterval(pushTimer);
   clearInterval(expiryTimer);
   clearInterval(otpCleanupTimer);
   const timeout = setTimeout(() => process.exit(1), 25000).unref();
   await new Promise(resolve => io.close(resolve));
   await worker.close();
   await queue.close();
+  if(pushing)await pushing;
   if (expiring) await expiring;
   if (otpCleaning) await otpCleaning;
   await Promise.all([redis.quit(), jobsRedis.quit(), prisma.$disconnect()]);

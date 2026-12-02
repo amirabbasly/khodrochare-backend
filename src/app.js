@@ -59,7 +59,11 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
   require('./import-requests').registerImportRequests({app,prisma,redis,auth,limit});
   require('./operator/routes').registerOperator({app,prisma,redis,config,io,limit});
   app.get('/health/live', (req, res) => res.json({ status: 'ok' }));
-  require('./gateway-routes').registerGateway({app,prisma,config,auth,role,limit});
+  const gatewayService=require('./gateway-payments').createGatewayPayments(prisma,config);
+  require('./push-notifications').registerPush({app,prisma,config,auth,limit});
+  require('./gateway-routes').registerGateway({app,prisma,config,auth,role,limit,gatewayService});
+  require('./unfinished-requests').registerUnfinished({app,prisma,auth,config});
+  require('./reservations').registerReservations({app,prisma,auth,role,limit,gatewayService,config});
   app.get('/health/ready', async (req, res) => {
     try { await Promise.all([prisma.$queryRaw`SELECT 1`, redis.ping()]); res.json({ status: 'ok' }); }
     catch { res.status(503).json({ status: 'unavailable' }); }
@@ -121,6 +125,7 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
     });
   }
   app.post('/api/v1/auth/logout', auth, async (req, res) => {
+    if(config.WEB_PUSH_ENABLED)await prisma.pushSubscription.deleteMany({where:{userId:req.user.id,sessionHash:d.hash(req.token)}});
     await prisma.session.deleteMany({ where: { tokenHash: d.hash(req.token) } });
     clearSessionCookie(res, req.user.role, config);
     io.in(`user:${req.user.id}`).disconnectSockets(true);
@@ -163,7 +168,7 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
       await lockRequest(tx, req.params.id);
       const request = await tx.assistanceRequest.findUnique({ where: { id: req.params.id } });
       if (!request || request.driverId !== req.user.id) throw new d.HttpError(404, 'Request not found');
-      if (!['REPAIR','PERIODIC_SERVICE'].includes(request.service) || !['ARRIVED', 'COMPLETED'].includes(request.status)) throw new d.HttpError(409, 'Parts quote requires inspection');
+      if (!require('./reservations').needsFinalQuote(request) || !['ARRIVED', 'COMPLETED'].includes(request.status)) throw new d.HttpError(409, 'Parts quote requires inspection');
       if (await tx.payment.findUnique({ where: { requestId: request.id } })) throw new d.HttpError(409, 'Payment amount is already locked');
       const result = await tx.assistanceRequest.update({ where: { id: request.id }, data: { partsQuoteToman: amountToman, partsQuoteVersion: { increment: 1 }, partsApprovedToman: null, partsApprovedAt: null } });
       await tx.outbox.create({ data: { requestId: request.id } });
@@ -206,7 +211,7 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
       await lockRequest(tx,req.params.id);
       const request=await tx.assistanceRequest.findUnique({where:{id:req.params.id}});
       if(!request||request.driverId!==req.user.id)throw new d.HttpError(404,'Request not found');
-      if(request.status!=='ARRIVED'||(['REPAIR','PERIODIC_SERVICE'].includes(request.service)&&(!request.operationsStartedAt||request.partsApprovedToman==null)))throw new d.HttpError(409,'Operations must start before commission confirmation');
+      if(request.status!=='ARRIVED'||(require('./reservations').needsFinalQuote(request)&&(!request.operationsStartedAt||request.partsApprovedToman==null)))throw new d.HttpError(409,'Operations must start before commission confirmation');
       const payment=await tx.payment.findUnique({where:{requestId:request.id}});
       const paid=payment?.status==='VERIFIED'||config.ZARINPAL_MODE!=='live'&&payment?.status==='SANDBOX_VERIFIED';
       if(!paid){
@@ -227,7 +232,7 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
       await lockRequest(tx, req.params.id);
       const request = await tx.assistanceRequest.findUnique({ where: { id: req.params.id } });
       if (!request || request.driverId !== req.user.id) throw new d.HttpError(404, 'Request not found');
-      if (!['REPAIR','PERIODIC_SERVICE'].includes(request.service) || request.status !== 'ARRIVED' || request.partsApprovedToman == null) throw new d.HttpError(409, 'Approved parts quote required before operations');
+      if (!require('./reservations').needsFinalQuote(request) || request.status !== 'ARRIVED' || request.partsApprovedToman == null) throw new d.HttpError(409, 'Approved parts quote required before operations');
       if (request.operationsStartedAt) return request;
       const result = await tx.assistanceRequest.update({ where: { id: request.id }, data: { operationsStartedAt: new Date() } });
       await tx.outbox.create({ data: { requestId: request.id } });
@@ -257,6 +262,7 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
       await tx.$queryRaw`SELECT id FROM "User" WHERE id=${req.user.id} FOR UPDATE`;
       require('./driver-verification').assertVerifiedDriver(await tx.user.findUnique({where:{id:req.user.id}}));
       await require('./driver-balance').assertDriverCredit(tx,req.user.id);
+      if(config.RESERVATION_ENABLED)await require('./unfinished-requests').assertNoUnfinished(tx,req.user,config);
       const loc = await tx.driverLocation.findUnique({ where: { driverId: req.user.id } });
       if (!loc || Date.now() - loc.recordedAt.getTime() > config.LOCATION_MAX_AGE_SECONDS * 1000) throw new d.HttpError(409, 'Send a fresh GPS location before accepting');
       const active = await tx.assistanceRequest.count({ where: { driverId: req.user.id, status: { in: ['ACCEPTED', 'ARRIVED'] } } });
@@ -274,15 +280,16 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
   app.patch('/api/v1/requests/:id/status', auth, async (req, res) => {
     const { status } = z.object({ status: z.enum(['ARRIVED', 'COMPLETED', 'CANCELLED']) }).strict().parse(req.body);
     const request = await s.ownedRequest(req.params.id, req.user);
-    const allowed = req.user.role === 'CUSTOMER' ? status === 'CANCELLED' && request.status === 'PENDING' : (request.driverId === req.user.id && ((request.status === 'ACCEPTED' && status === 'ARRIVED') || (request.status === 'ARRIVED' && status === 'COMPLETED')));
+    const allowed = req.user.role === 'CUSTOMER' ? status === 'CANCELLED' && ['PENDING','AWAITING_RESERVATION'].includes(request.status) : (request.driverId === req.user.id && ((request.status === 'ACCEPTED' && status === 'ARRIVED') || (request.status === 'ARRIVED' && status === 'COMPLETED')));
     if (!allowed) throw new d.HttpError(409, 'Invalid status transition');
+    if(status==='CANCELLED'&&request.reservationRequiredToman){await require('./reservations').cancelForNoAgreement(prisma,request.id,req.user);return res.json(await s.ownedRequest(request.id,req.user));}
     await prisma.$transaction(async tx => {
       await lockRequest(tx, request.id);
       if (status === 'COMPLETED') {
         const payment = await tx.payment.findUnique({ where: { requestId: request.id } });
         if (!payment || !['VERIFIED', ...(config.ZARINPAL_MODE === 'live' ? [] : ['SANDBOX_VERIFIED'])].includes(payment.status)) throw new d.HttpError(409, 'Payment must be verified before completion');
       }
-      if (status === 'COMPLETED' && ['REPAIR','PERIODIC_SERVICE'].includes(request.service)) {
+      if (status === 'COMPLETED' && require('./reservations').needsFinalQuote(request)) {
         const fresh = await tx.assistanceRequest.findUnique({ where: { id: request.id }, include: { payment: true } });
         if (!fresh.operationsStartedAt || fresh.partsApprovedToman == null || !fresh.driverCommissionConfirmedAt) throw new d.HttpError(409, 'Operations and driver commission confirmation required before completion');
       }

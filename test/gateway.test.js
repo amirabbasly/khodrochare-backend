@@ -2,6 +2,23 @@ const{test}=require('node:test');const assert=require('node:assert/strict');
 const{createZarinpal,SANDBOX_MERCHANT}=require('../src/zarinpal');
 const{createGatewayPayments,safePayment}=require('../src/gateway-payments');const{hash}=require('../src/domain');
 const authority='S'+'1'.repeat(35);
+
+test('gateway minimum rejects low, fractional and unsafe amounts before contacting Zarinpal',async()=>{
+ let calls=0;const provider=createZarinpal({ZARINPAL_MODE:'sandbox',PAYMENT_MIN_TOMAN:20000},async()=>{calls++;return {ok:true,text:async()=>JSON.stringify({data:{code:100,authority}})};});
+ for(const amountToman of [0,9999,19999,20000.5,NaN,Infinity,100000001])await assert.rejects(provider.request({amountToman,callbackUrl:'https://example.com',description:'test'}),error=>error.status===400&&error.message.includes('۲۰٬۰۰۰'));
+ assert.equal(calls,0);await provider.request({amountToman:20000,callbackUrl:'https://example.com',description:'test'});assert.equal(calls,1);
+});
+
+test('small gateway topups fail before creating an attempt or changing money',async()=>{
+ const db=database('live');const checks=db.checks.length;
+ await assert.rejects(db.service.start({id:'u',phone:'09120000000'},{amountToman:9999,idempotencyKey:'minimum-test'}),{status:400});assert.equal(db.checks.length,checks);assert.equal(db.entries.length,0);
+});
+
+test('verified live driver topup clears small debt and preserves excess credit exactly once',async()=>{
+ const db=database('live');db.entries.push({id:'debt',userId:'u',mode:'live',amountToman:-5000,kind:'CASH_COMMISSION'});const {walletBalance}=require('../src/wallet-spending');
+ const prisma={walletEntry:{aggregate:async()=>({_sum:{amountToman:db.entries.filter(e=>e.mode==='live').reduce((sum,e)=>sum+e.amountToman,0)}})},driverEarning:{aggregate:async()=>({_sum:{amountToman:0}})},walletDebit:{aggregate:async()=>({_sum:{amountToman:0}})}};
+ assert.equal(await walletBalance(prisma,'u'),-5000);await db.service.verify('checkout',authority,'OK');assert.equal(await walletBalance(prisma,'u'),5000);await db.service.verify('checkout',authority,'OK');assert.equal(await walletBalance(prisma,'u'),5000);assert.equal(db.entries.length,2);
+});
 test('Zarinpal sandbox uses official endpoints and the same integer rial amount for request and verify',async()=>{
   const calls=[];const provider=createZarinpal({ZARINPAL_MODE:'sandbox'},async(url,options)=>{calls.push({url,...options,body:JSON.parse(options.body)});return{ok:true,text:async()=>JSON.stringify({data:url.includes('request')?{code:100,authority}:{code:101,ref_id:12345}})};});
   await provider.request({amountToman:10000,callbackUrl:'https://api.khodrochare.ir/callback',description:'Test'});assert.equal(calls[0].body.amount,100000);assert.equal(calls[0].body.currency,'IRR');assert.equal(calls[0].body.merchant_id,SANDBOX_MERCHANT);assert.equal(calls[0].redirect,'error');

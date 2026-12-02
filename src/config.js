@@ -1,6 +1,10 @@
 require('dotenv').config({ quiet: true });
 const { z } = require('zod');
 const config = z.object({
+  WEB_PUSH_ENABLED:z.enum(['true','false']).default('true').transform(value=>value==='true'),
+  WEB_PUSH_PUBLIC_KEY:z.string().default(''),
+  WEB_PUSH_PRIVATE_KEY:z.string().default(''),
+  WEB_PUSH_SUBJECT:z.string().default('https://khodrochare.ir'),
   ON_SITE_TARIFFS_JSON: z.string().optional(),
   WALLET_TRANSFER_CARD: z.string().default('6219861435789192'),
   WALLET_TRANSFER_ACCOUNT: z.string().default('خودروچاره (ابوالفضل سلیمانی قرخلو)'),
@@ -15,6 +19,8 @@ const config = z.object({
   GAPGPT_MODEL: z.string().trim().min(1).max(100).default('gpt-4o'),
   ASSISTANT_SUPPORT_PHONE: z.string().regex(/^0\d{7,14}$/).default('09123022064'),
   ZARINPAL_MODE: z.enum(['sandbox','live']).default('sandbox'),
+  PAYMENT_MIN_TOMAN: z.coerce.number().int().min(10000).max(100000000).default(10000),
+  RESERVATION_ENABLED: z.enum(['true','false']).default('true').transform(value=>value==='true'),
   HALL_PLANS_JSON:z.string().optional(),
   HALL_BANNERS_JSON:z.string().optional(),
   ZARINPAL_MERCHANT_ID: z.string().trim().default(''),

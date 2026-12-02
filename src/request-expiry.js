@@ -6,12 +6,13 @@ const isRequestExpired = (request, now = new Date()) => request.status === 'EXPI
 // Row locks and a conditional UPDATE serialize expiration against acceptance.
 // SKIP LOCKED also allows multiple API processes to sweep safely.
 async function expirePendingRequests(prisma, now = new Date(), limit = 200) {
+  const reservations=await require('./reservations').expireReservations(prisma,now,limit);
   const cutoff = pendingRequestCutoff(now);
   return prisma.$transaction(async tx => {
     const rows = await tx.$queryRaw`
       WITH due AS (
         SELECT id FROM "AssistanceRequest"
-        WHERE status = 'PENDING' AND "driverId" IS NULL AND "operatorConfirmedAt" IS NULL AND "createdAt" <= ${cutoff}
+        WHERE status = 'PENDING' AND "reservationRequiredToman"=0 AND "driverId" IS NULL AND "operatorConfirmedAt" IS NULL AND "createdAt" <= ${cutoff}
         ORDER BY "createdAt", id LIMIT ${limit} FOR UPDATE SKIP LOCKED
       )
       UPDATE "AssistanceRequest" AS request
@@ -22,7 +23,7 @@ async function expirePendingRequests(prisma, now = new Date(), limit = 200) {
       await tx.payment.updateMany({ where: { requestId: { in: rows.map(row => row.id) }, status: { in: ['SUBMITTED', 'VERIFIED', 'GATEWAY_PENDING'] } }, data: { status: 'REFUND_REQUIRED' } });
       await tx.outbox.createMany({ data: rows.map(row => ({ requestId: row.id })) });
     }
-    return rows.length;
+    return rows.length+reservations;
   });
 }
 module.exports = { PENDING_REQUEST_LIFETIME_MS, pendingRequestCutoff, isPendingRequestExpired, isRequestExpired, expirePendingRequests };

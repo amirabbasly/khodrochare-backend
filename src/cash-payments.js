@@ -23,7 +23,7 @@ function createCashPayments(prisma){
   const request=await tx.assistanceRequest.findUnique({where:{id:requestId}}),payment=await tx.payment.findUnique({where:{requestId}});
   if(!request||request.driverId!==driverId)throw new HttpError(404,'درخواست پیدا نشد.');
   if(payment?.method==='CASH'&&payment.status==='VERIFIED')return payment;
-  if(allowUnreported&&payment?.method==='FREE'&&payment.status==='VERIFIED'){
+  if(allowUnreported&&['FREE','RESERVATION'].includes(payment?.method)&&payment.status==='VERIFIED'){
    if(!request.driverCommissionConfirmedAt){await tx.assistanceRequest.update({where:{id:requestId},data:{driverCommissionConfirmedAt:new Date()}});await tx.outbox.create({data:{requestId}});}
    return payment;
   }
@@ -31,7 +31,7 @@ function createCashPayments(prisma){
   if(request.status!=='ARRIVED'||!permitted)throw new HttpError(409,allowUnreported?'پرداخت در این وضعیت قابل تأیید در محل نیست.':'ابتدا مشتری پرداخت در محل را اعلام کند.');
   await noPendingGateway(tx,payment.id);
   const updated=await tx.payment.update({where:{id:payment.id},data:{status:'VERIFIED',method:'CASH',cashReportedAt:payment.cashReportedAt||new Date(),verifiedAt:new Date()}});
-  await tx.walletEntry.create({data:{userId:driverId,paymentId:payment.id,amountToman:-payment.commissionToman,mode:'live'}});
+  await tx.walletEntry.create({data:{userId:driverId,paymentId:payment.id,amountToman:(payment.reservationToman||0)-payment.commissionToman,...(payment.reservationToman?{kind:'CASH_SETTLEMENT'}:{}),mode:'live'}});
   await settleEarning(tx,requestId);
   await tx.assistanceRequest.update({where:{id:requestId},data:{driverCommissionConfirmedAt:new Date()}});
   await tx.outbox.create({data:{requestId}});return updated;

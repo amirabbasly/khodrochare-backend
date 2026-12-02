@@ -9,3 +9,5 @@ coverage/
 
 
 ADMIN-CREDENTIALS.txt
+
+*.push-*.tmp

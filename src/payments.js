@@ -13,6 +13,7 @@ async function settleEarning(tx, requestId) {
   const request = await tx.assistanceRequest.findUnique({ where: { id: requestId }, include: { payment: true } });
   if (!request || ['CANCELLED', 'EXPIRED'].includes(request.status) || !request.driverId || request.payment?.status !== 'VERIFIED') return;
   const payment = request.payment;
+  if(request.reservationRequiredToman)await require('./reservations').applyReservation(tx,request.id);
   await tx.driverEarning.createMany({ data: [{ paymentId: payment.id, driverId: request.driverId, amountToman: payment.driverShareToman, commissionToman: payment.commissionToman }], skipDuplicates: true });
 }
 function createPayments(prisma) {
@@ -26,9 +27,13 @@ function createPayments(prisma) {
       const existing = await tx.payment.findUnique({ where: { requestId }, include: { attempts: { orderBy: { createdAt: 'desc' }, take: 1 } } });
       if (existing) return existing;
       if (request.priceToman == null) throw new HttpError(409, 'Final service amount requires agreement');
-      if (['REPAIR','PERIODIC_SERVICE'].includes(request.service) && request.partsApprovedToman == null) throw new HttpError(409, 'Parts quote must be approved before payment');
+      if (require('./reservations').needsFinalQuote(request) && request.partsApprovedToman == null) throw new HttpError(409, 'Parts quote must be approved before payment');
       const amounts = splitAmount(request.service, request.priceToman, request.partsApprovedToman || 0);
-      return tx.payment.create({ data: { requestId, ...amounts, ...(amounts.amountToman===0?{status:'VERIFIED',method:'FREE',verifiedAt:new Date()}: {}) }, include: { attempts: true } });
+      const reservation=await require('./reservations').heldReservation(tx,request);
+      const reservationToman=reservation?.amountToman||0;
+      const payment=await tx.payment.create({ data: { requestId, ...amounts,reservationToman, ...((amounts.amountToman-reservationToman)===0?{status:'VERIFIED',method:reservationToman?'RESERVATION':'FREE',verifiedAt:new Date()}: {}) }, include: { attempts: true } });
+      if(reservationToman&&payment.status==='VERIFIED')await settleEarning(tx,requestId);
+      return payment;
     });
   }
   async function submit(requestId, customerId, input) {

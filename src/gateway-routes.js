@@ -6,13 +6,13 @@ function registerGateway({app,prisma,config,auth,role,limit,gatewayService}){
   const key=z.object({idempotencyKey:z.string().uuid()}).strict();
   app.get('/api/v1/wallet',auth,async(req,res)=>res.set('Cache-Control','no-store').json(await service.wallet(req.user.id)));
   app.post('/api/v1/wallet/topups/qr',auth,limit('wallet-topup',20,3600),async(req,res)=>{
-    const input=key.extend({amountToman:z.number().int().min(10000).max(100000000)}).parse(req.body);
+    const input=key.extend({amountToman:z.number().int().min(require('./gateway-limits').gatewayMinimum(config),'مبلغ کمتر از حداقل پرداخت آنلاین است.').max(100000000)}).parse(req.body);
     const checkout=await service.start(req.user,input);if(!checkout.url)throw new HttpError(409,'این پرداخت قبلاً تعیین تکلیف شده است.');
     const svg=await require('qrcode').toString(checkout.url,{type:'svg',errorCorrectionLevel:'M',margin:4,width:256});
     res.set('Cache-Control','no-store').status(201).json({svg,url:checkout.url,mode:checkout.mode});
   });
   app.post('/api/v1/wallet/topups',auth,limit('wallet-topup',20,3600),async(req,res)=>{
-    const input=key.extend({amountToman:z.number().int().min(10000).max(100000000)}).parse(req.body);
+    const input=key.extend({amountToman:z.number().int().min(require('./gateway-limits').gatewayMinimum(config),'مبلغ کمتر از حداقل پرداخت آنلاین است.').max(100000000)}).parse(req.body);
     res.status(201).json(await service.start(req.user,input));
   });
   app.post('/api/v1/requests/:id/payment/checkout',auth,role('CUSTOMER'),limit('payment-checkout',20,3600),async(req,res)=>res.status(201).json(await service.start(req.user,{...key.parse(req.body),requestId:req.params.id})));

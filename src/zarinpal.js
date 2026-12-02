@@ -18,6 +18,7 @@ function createZarinpal(config,fetcher=fetch){
     return data.data;
   }
   async function request({amountToman,callbackUrl,description,mobile}){
+    require('./gateway-limits').assertGatewayAmount(amountToman,config);
     // Use integer rial in BOTH request and verify, without relying on defaults.
     const data=await post('request',{amount:amountToman*10,currency:'IRR',callback_url:callbackUrl,description,metadata:{mobile}});
     if(data.code!==100||typeof data.authority!=='string'||!/^[AS][A-Za-z0-9]{35}$/.test(data.authority)||data.authority[0]!== (mode==='sandbox'?'S':'A'))throw new HttpError(502,'Invalid payment gateway response');

@@ -104,6 +104,7 @@ function createHall(prisma,config,provider=createZarinpal(config)){
       if(plans.some(p=>p.kind!==(action==='PUBLISH'&&!draftBoost?'PLAN':'BOOST')))throw new HttpError(400,'طرح انتخاب‌شده معتبر نیست.');
       const plan=plans.length===1?plans[0]:{code:planCode,name:plans.map(p=>p.name).join(' + '),priceToman:plans.reduce((sum,p)=>sum+p.priceToman,0),durationHours:Math.max(...plans.map(p=>p.durationHours)),plans};
       if(plan.priceToman>100000000)throw new HttpError(400,'مبلغ خدمات معتبر نیست.');
+      if(!usingWallet)require('../gateway-limits').assertGatewayAmount(plan.priceToman,config);
       if(plan.code==='EXPRESS48'&&!expressEligible(row.draft))throw new HttpError(400,'این خودرو شرایط طرح ۴۸ ساعته را ندارد.');
       const pending=await tx.hallOrder.findFirst({where:{listingId:id,status:{in:['CREATING','PENDING']}}});
       if(pending){

@@ -27,10 +27,10 @@ async function payRequestWithWallet(prisma,requestId,userId){
   if(!request.driverId||request.status!=='ARRIVED'||isRequestExpired(request))throw new HttpError(409,'پرداخت کیف پول در این مرحله قابل ثبت نیست.');
   if(!payment||!['AWAITING_PAYMENT','AWAITING_TRANSFER','REJECTED'].includes(payment.status)||payment.method==='CASH_PENDING')throw new HttpError(409,'ابتدا پرداخت در جریان را تعیین تکلیف کنید.');
   if(await tx.gatewayCheckout.findFirst({where:{paymentId:payment.id,status:{in:['CREATING','PENDING']}}}))throw new HttpError(409,'ابتدا پرداخت در جریان درگاه را تعیین تکلیف کنید.');
-  await spendWallet(tx,userId,{paymentId:payment.id,amountToman:payment.amountToman});
+  await spendWallet(tx,userId,{paymentId:payment.id,amountToman:require('./reservations').remainingAmount(payment)});
   const paid=await tx.payment.update({where:{id:payment.id},data:{method:'WALLET',status:'VERIFIED',verifiedAt:new Date()}});
   await settleEarning(tx,requestId);
-  if(['REPAIR','PERIODIC_SERVICE'].includes(request.service)&&request.operationsStartedAt&&!request.driverCommissionConfirmedAt)await tx.assistanceRequest.update({where:{id:requestId},data:{driverCommissionConfirmedAt:new Date()}});
+  if(require('./reservations').needsFinalQuote(request)&&request.operationsStartedAt&&!request.driverCommissionConfirmedAt)await tx.assistanceRequest.update({where:{id:requestId},data:{driverCommissionConfirmedAt:new Date()}});
   await tx.outbox.create({data:{requestId}});return paid;
  });
 }

@@ -103,6 +103,14 @@ function createServices({ prisma, redis, config, io }) {
     if (route && route.meters < 1) throw new HttpError(400, 'Origin and destination must differ');
     const pricing = require('./onsite-services').SERVICES.includes(service) ? require('./onsite-services').estimate(service,input,config) : prepared?.pricing || quote({ ...input, service, at: now });
     return prisma.$transaction(async tx => {
+      let entry=null;
+      if(config?.RESERVATION_ENABLED){
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id=${user.id} FOR UPDATE`;
+        await require('./unfinished-requests').assertNoUnfinished(tx,user,config);
+        entry=await tx.serviceEntryFee.findUnique({where:{service}});
+        if(!entry)throw new HttpError(503,'مبلغ ورودی این خدمت هنوز توسط مدیر تعیین نشده است.');
+        require('./gateway-limits').assertGatewayAmount(entry.amountToman,config);
+      }
       const request = await tx.assistanceRequest.create({ data: {
         customerId: user.id, service, vehicleName: input.vehicleName, vehiclePlate: input.vehiclePlate,
         vehicleModelId: prepared?.model?.id || undefined,
@@ -111,8 +119,9 @@ function createServices({ prisma, redis, config, io }) {
         originLat: input.origin.latitude, originLng: input.origin.longitude,
         destinationLat: input.destination?.latitude, destinationLng: input.destination?.longitude,
         problem: input.problem, distanceMeters: route?.meters, distanceMethod: route?.method,
-        ...pricing, createdAt: now,
+        ...pricing, ...(entry?{status:'AWAITING_RESERVATION',reservationRequiredToman:entry.amountToman,priceToman:entry.amountToman,pricingBreakdown:{...pricing.pricingBreakdown,estimatedExtraToman:pricing.priceToman,reservationToman:entry.amountToman,totalToman:entry.amountToman,requiresAgreement:true}}:{}), createdAt: now,
       } });
+      if(entry)await tx.requestReservation.create({data:{requestId:request.id,amountToman:entry.amountToman}});
       await tx.$executeRaw`UPDATE "AssistanceRequest" SET origin=ST_SetSRID(ST_MakePoint(${input.origin.longitude},${input.origin.latitude}),4326)::geography WHERE id=${request.id}`;
       if (input.destination) await tx.$executeRaw`UPDATE "AssistanceRequest" SET destination=ST_SetSRID(ST_MakePoint(${input.destination.longitude},${input.destination.latitude}),4326)::geography WHERE id=${request.id}`;
       await require('./operator/locations').captureRequestLocations(tx, request, {id:user.id,role:'SYSTEM',name:'ثبت خودکار درخواست'}, 'REQUEST_CREATED', config?.LOCATION_MAX_AGE_SECONDS || 120);

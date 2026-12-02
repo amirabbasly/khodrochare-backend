@@ -31,6 +31,7 @@ test('real wallet/payment migrations reproduce the cash 500 and fix all five ser
   await db.exec(await migration('202611180001_zarinpal'));
   await db.exec(await migration('202611230004_onsite_cash_receipts'));
   await db.exec('ALTER TABLE "WalletEntry" ADD COLUMN "kind" TEXT NOT NULL DEFAULT \'TOPUP\', ADD COLUMN "withdrawalId" TEXT');
+  await db.exec('ALTER TABLE "WalletEntry" ADD COLUMN "reservationRefundId" TEXT UNIQUE; ALTER TABLE "GatewayCheckout" ADD COLUMN "reservationId" TEXT;');
   await tcp.start();prisma=new PrismaClient({datasources:{db:{url:`postgresql://postgres:postgres@${tcp.getServerConn()}/postgres?schema=public&connection_limit=1&sslmode=disable`}},transactionOptions:{timeout:20000}});
   const customer=await prisma.user.create({data:{role:'CUSTOMER',fullName:'مشتری نمونه',phone:'09120000001',nationalId:'1234567891',passwordHash:'unused',services:[]}});
   const services=['REPAIR','TOWING','MOBILE_CARWASH','PERIODIC_SERVICE','INSPECTION'];
@@ -53,6 +54,7 @@ test('real wallet/payment migrations reproduce the cash 500 and fix all five ser
   assert.ok(failures.some(error=>error.error?.includes('payment_money_valid')));
   await db.exec(await migration('202611240003_cash_wallet_debits'));
   await db.exec(await migration('202612010001_wallet_dashboard'));
+  await db.exec(await migration('202612020001_request_reservations'));
   // Positive cash credits and sandbox cash debits remain forbidden.
   for(const data of [{amountToman:1,mode:'live'},{amountToman:-1,mode:'sandbox'}]){
    await assert.rejects(prisma.walletEntry.create({data:{userId:driver.id,paymentId:beforeFix.id,...data}}),error=>error.message.includes('wallet_amount_source_valid'));
