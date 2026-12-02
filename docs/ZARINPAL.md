@@ -6,6 +6,18 @@
 
 ## فعال‌سازی روی سرور
 
+این مقادیر را در فایل `.env` **بک‌اند اصلی** تنظیم کنید؛ تنظیمات دیتابیس، Redis، نشست‌ها و پیامک را حفظ کنید:
+
+```dotenv
+ZARINPAL_MODE=live
+ZARINPAL_MERCHANT_ID=9bb5ee2a-d5aa-46c7-95e7-4366fcef2b8a
+PAYMENT_CALLBACK_URL=https://api.khodrochare.ir/api/v1/payments/zarinpal/callback
+CUSTOMER_APP_URL=https://app.khodrochare.ir
+DRIVER_APP_URL=https://safir.khodrochare.ir
+```
+
+کد درگاه را در متغیر `NEXT_PUBLIC_*` یا فایل محیط رابط کاربری قرار ندهید. اگر `.env` تولید نام دیگری دارد، همان فایل را با گزینه `--env-file` به اسکریپت فعال‌سازی بدهید و Compose را نیز با همان فایل اجرا کنید.
+
 ابتدا نسخه جدید کد API و رابط‌ها را روی سرور قرار دهید. فرمان‌های زیر از پوشه **بک‌اند اصلی اپلیکیشن** (`khodrochare-backend`) اجرا می‌شوند، نه بک‌اند CRM. فرض بر این است که فایل `.env` و سرویس‌های فعلی از قبل برقرارند.
 
 اگر Node و وابستگی‌های پروژه روی میزبان نصب است:
