@@ -31,7 +31,7 @@ function createGatewayPayments(prisma,config,provider=createZarinpal(config)){
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}),hashtext(${input.idempotencyKey}))::text AS locked`;
       const existing=await tx.gatewayCheckout.findUnique({where:{userId_idempotencyKey:{userId:user.id,idempotencyKey:input.idempotencyKey}}});
       if(existing){if(existing.amountToman!==amountToman||existing.paymentId!==(payment?.id||null)||(existing.reservationId||null)!==(reservation?.id||null)||existing.mode!==provider.mode)throw new HttpError(409,'Payment attempt changed');return existing;}
-      if(reservation){const pending=await tx.gatewayCheckout.findFirst({where:{reservationId:reservation.id,status:{in:['CREATING','PENDING']}}});if(pending){if(pending.mode!==provider.mode)throw new HttpError(409,'ابتدا پرداخت قبلی را تعیین تکلیف کنید.');return pending;}}
+      if(reservation){const pending=await tx.gatewayCheckout.findFirst({where:{reservationId:reservation.id,status:{in:['CREATING','PENDING']}}});if(pending){if(pending.mode!==provider.mode)throw new HttpError(409,'ابتدا پرداخت قبلی را تعیین تکلیف کنید.');if(pending.status==='CREATING'&&Date.now()-pending.createdAt.getTime()>120000)await tx.gatewayCheckout.update({where:{id:pending.id},data:{status:'FAILED',errorCode:'REQUEST_EXPIRED'}});else return pending;}}
       if(payment){
         const pending=await tx.gatewayCheckout.findFirst({where:{paymentId:payment.id,status:{in:['CREATING','PENDING']}}});
         if(pending){

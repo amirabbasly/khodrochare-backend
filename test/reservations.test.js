@@ -1,8 +1,10 @@
 const test=require('node:test'),assert=require('node:assert/strict'),{randomUUID}=require('node:crypto');
 const {PGlite}=require('@electric-sql/pglite'),{PGLiteSocketServer}=require('@electric-sql/pglite-socket'),{PrismaClient,Prisma}=require('@prisma/client');
 const {createServices}=require('../src/services'),{createGatewayPayments}=require('../src/gateway-payments'),{createPayments}=require('../src/payments');
+const {hash}=require('../src/domain');
 const {cancelForNoAgreement}=require('../src/reservations'),{findUnfinished}=require('../src/unfinished-requests'),{walletBalance}=require('../src/wallet-spending');
 test('real reservation lifecycle: hidden until verified, active locks, extra quote, escrow refund, cash/online/wallet settlement and retries',{timeout:120000},async()=>{
+ const fsReadMigration=name=>require('node:fs/promises').readFile(require('node:path').join(__dirname,'../prisma/migrations',name,'migration.sql'),'utf8');
  const db=await PGlite.create(),tcp=new PGLiteSocketServer({db,host:'127.0.0.1',port:0});let prisma,server;
  try{
   for(const e of Prisma.dmmf.datamodel.enums)await db.exec(`CREATE TYPE "${e.name}" AS ENUM (${e.values.map(v=>`'${v.name}'`).join(',')})`);
@@ -23,7 +25,11 @@ test('real reservation lifecycle: hidden until verified, active locks, extra quo
   async function reserve(request){const started=await gateway.start(customer,{reservationRequestId:request.id,idempotencyKey:randomUUID()}),checkout=await prisma.gatewayCheckout.findUnique({where:{id:started.id}});await gateway.verify(checkout.id,checkout.authority,'OK');await gateway.verify(checkout.id,checkout.authority,'OK');return checkout;}
   const request=await draft();assert.equal(request.status,'AWAITING_RESERVATION');assert.equal(await prisma.assistanceRequest.count({where:{status:'PENDING'}}),0);assert.equal(request.priceToman,800000);const unresolved=await call('/requests/unresolved',undefined,'customer','GET');assert.equal(unresolved.data.request.id,request.id);
   await assert.rejects(draft(),error=>error.status===409);assert.equal((await findUnfinished(prisma,customer,config)).id,request.id);
-  const started=await gateway.start(customer,{reservationRequestId:request.id,idempotencyKey:randomUUID()});const second=await gateway.start(customer,{reservationRequestId:request.id,idempotencyKey:randomUUID()});assert.equal(started.id,second.id);assert.equal(calls,1);
+  await db.exec(`ALTER TABLE "GatewayCheckout" ADD CONSTRAINT gateway_purpose CHECK(purpose IN ('REQUEST','WALLET')); ALTER TABLE "GatewayCheckout" ADD CONSTRAINT gateway_target CHECK((purpose='REQUEST' AND "paymentId" IS NOT NULL) OR (purpose='WALLET' AND "paymentId" IS NULL));`);
+  await assert.rejects(gateway.start(customer,{reservationRequestId:request.id,idempotencyKey:randomUUID()}),error=>error.message.includes('gateway_purpose'));assert.equal(calls,0);
+  await db.exec(await fsReadMigration('202612040001_reservation_gateway_targets'));
+  const orphan=await prisma.gatewayCheckout.create({data:{userId:customer.id,purpose:'RESERVATION',reservationId:(await prisma.requestReservation.findUnique({where:{requestId:request.id}})).id,mode:'live',amountToman:800000,merchantHash:hash('merchant'),idempotencyKey:randomUUID(),status:'CREATING',errorCode:'REQUESTING',createdAt:new Date(Date.now()-180000)}});
+  const started=await gateway.start(customer,{reservationRequestId:request.id,idempotencyKey:randomUUID()});const second=await gateway.start(customer,{reservationRequestId:request.id,idempotencyKey:randomUUID()});assert.equal(started.id,second.id);assert.equal(calls,1);assert.equal((await prisma.gatewayCheckout.findUnique({where:{id:orphan.id}})).status,'FAILED');
   const checkout=await prisma.gatewayCheckout.findUnique({where:{id:started.id}});await gateway.verify(checkout.id,checkout.authority,'OK');assert.equal((await prisma.assistanceRequest.findUnique({where:{id:request.id}})).status,'PENDING');assert.equal(await walletBalance(prisma,customer.id),0);
   await cancelForNoAgreement(prisma,request.id,customer);await cancelForNoAgreement(prisma,request.id,customer);await gateway.verify(checkout.id,checkout.authority,'OK');assert.equal(await walletBalance(prisma,customer.id),800000);assert.equal(await prisma.walletEntry.count({where:{reservationRefundId:{not:null}}}),1);
   // Every service uses the same entry snapshot and mandatory final quote.
@@ -60,6 +66,14 @@ test('real reservation lifecycle: hidden until verified, active locks, extra quo
   assert.equal((await call('/operator/entry-fees/REPAIR',{amountToman:900000,version:old.version},'customer','PUT','admin')).status,409);
   const newPrice=await draft();assert.equal(newPrice.priceToman,900000);assert.equal((await prisma.assistanceRequest.findUnique({where:{id:request.id}})).priceToman,800000);
   assert.equal(gateway.present(await prisma.gatewayCheckout.findUnique({where:{id:pending.id}})).reservationRefundedToWallet,true);
+  // Exercise the public reservation route and the real Zarinpal adapter together.
+  config.ZARINPAL_MERCHANT_ID='11111111-2222-4333-8444-555555555555';const originalFetch=global.fetch,sdkCalls=[];
+  try{global.fetch=async(url,options)=>{if(String(url).startsWith('https://payment.zarinpal.com/')){sdkCalls.push(JSON.parse(options.body));return new Response(JSON.stringify({data:String(url).includes('/request.json')?{code:100,authority:'A'+'z'.repeat(35)}:{code:100,ref_id:987654}}),{status:200});}return originalFetch(url,options);};
+   await new Promise(resolve=>server.close(resolve));server=require('../src/app').createApp({prisma,config,redis,io:{},services}).listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+   const http=await call('/requests/'+newPrice.id+'/reservation/checkout',{idempotencyKey:randomUUID()});assert.equal(http.status,201,JSON.stringify(http.data));assert.equal(http.data.amountToman,900000);assert.match(http.data.url,/^https:\/\/payment\.zarinpal\.com\/pg\/StartPay\//);
+   assert.equal((await call('/payments/checkouts/'+http.data.id+'/verify',{})).status,200);assert.equal((await call('/payments/checkouts/'+http.data.id+'/verify',{})).status,200);assert.equal(sdkCalls.length,2);assert.ok(sdkCalls.every(body=>body.amount===9000000));assert.equal((await prisma.assistanceRequest.findUnique({where:{id:newPrice.id}})).status,'PENDING');
+  }finally{global.fetch=originalFetch;}
+
 
  }finally{if(server)await new Promise(r=>server.close(r));if(prisma)await prisma.$disconnect();await tcp.stop();await db.close();}
 });
