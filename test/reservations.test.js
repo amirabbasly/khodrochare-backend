@@ -74,6 +74,35 @@ test('real reservation lifecycle: hidden until verified, active locks, extra quo
    assert.equal((await call('/payments/checkouts/'+http.data.id+'/verify',{})).status,200);assert.equal((await call('/payments/checkouts/'+http.data.id+'/verify',{})).status,200);assert.equal(sdkCalls.length,2);assert.ok(sdkCalls.every(body=>body.amount===9000000));assert.equal((await prisma.assistanceRequest.findUnique({where:{id:newPrice.id}})).status,'PENDING');
   }finally{global.fetch=originalFetch;}
 
+  // Apply the actual resolution migration, then exercise decisions through HTTP.
+  await db.exec('ALTER TABLE "AssistanceRequest" DROP COLUMN "resolutionOutcome", DROP COLUMN "resolutionNote", DROP COLUMN "resolvedBy", DROP COLUMN "resolvedAt"');
+  await db.exec(await fsReadMigration('202612040002_request_resolution'));
+  await cancelForNoAgreement(prisma,newPrice.id,customer);
+  const resolved=await draft();await reserve(resolved);
+  await prisma.assistanceRequest.update({where:{id:resolved.id},data:{driverId:driver.id,status:'ACCEPTED'}});
+  assert.equal((await call('/requests/'+resolved.id+'/resolve',{outcome:'CASH_PAID'})).status,400);
+  const badActor=await prisma.user.create({data:{role:'CUSTOMER',fullName:'Unrelated customer',phone:'09120000033',services:[]}});
+  await assert.rejects(require('../src/request-resolution').resolveRequest(prisma,resolved.id,badActor,{outcome:'NO_AGREEMENT'}),error=>error.status===404);
+  const cash=await call('/requests/'+resolved.id+'/resolve',{outcome:'CASH_PAID',finalExtraToman:200000,note:'Paid directly to the driver'});
+  assert.equal(cash.status,200,JSON.stringify(cash.data));assert.equal(cash.data.status,'COMPLETED');assert.equal(cash.data.resolvedBy,customer.id);
+  const cashBill=await prisma.payment.findUnique({where:{requestId:resolved.id}});assert.equal(cashBill.amountToman,1100000);assert.equal(cashBill.status,'VERIFIED');assert.equal(cashBill.method,'CASH');
+  assert.equal((await prisma.walletEntry.findUnique({where:{paymentId:cashBill.id}})).amountToman,570000);
+  const repeated=await call('/requests/'+resolved.id+'/resolve',{outcome:'NO_AGREEMENT'},'driver');assert.equal(repeated.data.resolutionOutcome,'CASH_PAID');
+  assert.equal(await prisma.walletEntry.count({where:{paymentId:cashBill.id}}),1);
+  assert.equal(await findUnfinished(prisma,driver,config),null);assert.equal(await findUnfinished(prisma,customer,config),null);
+  const noDeal=await draft();await reserve(noDeal);await prisma.assistanceRequest.update({where:{id:noDeal.id},data:{driverId:driver.id,status:'ARRIVED',operationsStartedAt:new Date()}});
+  const refundBefore=await walletBalance(prisma,customer.id);
+  const decisions=await Promise.all([call('/requests/'+noDeal.id+'/resolve',{outcome:'NO_AGREEMENT',note:'No agreement'},'driver'),call('/requests/'+noDeal.id+'/resolve',{outcome:'CASH_PAID',finalExtraToman:200000})]);
+  assert.ok(decisions.every(result=>result.status===200));assert.equal(decisions[0].data.resolutionOutcome,decisions[1].data.resolutionOutcome);
+  const final=await prisma.assistanceRequest.findUnique({where:{id:noDeal.id}});
+  if(final.resolutionOutcome==='NO_AGREEMENT'){assert.equal(await walletBalance(prisma,customer.id),refundBefore+900000);assert.equal(await prisma.walletEntry.count({where:{reservationRefundId:(await prisma.requestReservation.findUnique({where:{requestId:noDeal.id}})).id}}),1);}else assert.equal(await prisma.walletEntry.count({where:{paymentId:(await prisma.payment.findUnique({where:{requestId:noDeal.id}})).id}}),1);
+  const failedDeal=await draft();await reserve(failedDeal);await prisma.assistanceRequest.update({where:{id:failedDeal.id},data:{driverId:driver.id,status:'ARRIVED',operationsStartedAt:new Date(),partsApprovedToman:100000}});
+  const openBill=await createPayments(prisma).getOrCreate(failedDeal.id,customer.id),beforeRefund=await walletBalance(prisma,customer.id);
+  const cancelled=await call('/requests/'+failedDeal.id+'/resolve',{outcome:'NO_AGREEMENT'},'driver');assert.equal(cancelled.status,200);assert.equal(cancelled.data.status,'CANCELLED');assert.equal(await walletBalance(prisma,customer.id),beforeRefund+900000);assert.equal((await prisma.payment.findUnique({where:{id:openBill.id}})).status,'REJECTED');
+  // Old cash confirmations may have charged commission before the job was closed.
+  await prisma.assistanceRequest.update({where:{id:resolved.id},data:{status:'ARRIVED',resolvedAt:null,resolvedBy:null,resolutionOutcome:null,resolutionNote:null}});
+  const beforeLegacyClose=await walletBalance(prisma,driver.id);const legacyClosed=await call('/requests/'+resolved.id+'/resolve',{outcome:'CASH_PAID'},'driver');assert.equal(legacyClosed.status,200);assert.equal(legacyClosed.data.status,'COMPLETED');assert.equal(await walletBalance(prisma,driver.id),beforeLegacyClose);assert.equal(await prisma.walletEntry.count({where:{paymentId:cashBill.id}}),1);
+
 
  }finally{if(server)await new Promise(r=>server.close(r));if(prisma)await prisma.$disconnect();await tcp.stop();await db.close();}
 });

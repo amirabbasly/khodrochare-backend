@@ -209,6 +209,10 @@ model RequestReservation {
   refund WalletEntry?
 }
 model AssistanceRequest {
+  resolutionOutcome String?
+  resolutionNote String?
+  resolvedBy String?
+  resolvedAt DateTime?
   reservationRequiredToman Int @default(0)
   reservation RequestReservation?
   id String @id @default(uuid())
