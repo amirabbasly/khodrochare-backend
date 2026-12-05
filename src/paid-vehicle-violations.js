@@ -1,7 +1,7 @@
 const {z}=require('zod');
 const {HttpError}=require('./domain');
 const {input,createVehicleViolations}=require('./vehicle-violations');
-const prices=Object.freeze({SUMMARY:40000,DETAIL:50000});
+const prices=Object.freeze({SUMMARY:39000,DETAIL:49000});
 const purchase=input.extend({variant:z.enum(['SUMMARY','DETAIL']),idempotencyKey:z.string().uuid()}).strict();
 function selectResult(result,variant){return {...result,variant,data:{...result.data,...(variant==='SUMMARY'?{warnings:[]}:{}),warningsCount:result.data.warningsCount??result.data.warnings.length}};}
 function createPaidViolations({prisma,config,redis,gatewayService,fetchImpl}){
