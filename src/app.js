@@ -64,6 +64,7 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
   require('./gateway-routes').registerGateway({app,prisma,config,auth,role,limit,gatewayService});
   require('./unfinished-requests').registerUnfinished({app,prisma,auth,config});
   require('./reservations').registerReservations({app,prisma,auth,role,limit,gatewayService,config});
+  require('./vehicle-violations').registerVehicleViolations({app,auth,role,limit,config,redis});
   app.get('/health/ready', async (req, res) => {
     try { await Promise.all([prisma.$queryRaw`SELECT 1`, redis.ping()]); res.json({ status: 'ok' }); }
     catch { res.status(503).json({ status: 'unavailable' }); }

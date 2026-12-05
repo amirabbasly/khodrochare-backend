@@ -1,6 +1,8 @@
 require('dotenv').config({ quiet: true });
 const { z } = require('zod');
 const config = z.object({
+  VEHICLE_VIOLATION_TOKEN:z.string().trim().default(''),
+  VEHICLE_VIOLATION_TIMEOUT_MS:z.coerce.number().int().min(5000).max(60000).default(30000),
   WEB_PUSH_ENABLED:z.enum(['true','false']).default('true').transform(value=>value==='true'),
   WEB_PUSH_PUBLIC_KEY:z.string().default(''),
   WEB_PUSH_PRIVATE_KEY:z.string().default(''),
