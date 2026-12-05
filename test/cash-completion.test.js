@@ -31,7 +31,8 @@ test('real wallet/payment migrations reproduce the cash 500 and fix all five ser
   await db.exec(await migration('202611180001_zarinpal'));
   await db.exec(await migration('202611230004_onsite_cash_receipts'));
   await db.exec('ALTER TABLE "WalletEntry" ADD COLUMN "kind" TEXT NOT NULL DEFAULT \'TOPUP\', ADD COLUMN "withdrawalId" TEXT');
-  await db.exec('ALTER TABLE "WalletEntry" ADD COLUMN "reservationRefundId" TEXT UNIQUE; ALTER TABLE "GatewayCheckout" ADD COLUMN "reservationId" TEXT;');
+  // Keep nullable checkout columns current while retaining the historical money CHECKs.
+  await db.exec('ALTER TABLE "WalletEntry" ADD COLUMN "reservationRefundId" TEXT UNIQUE; ALTER TABLE "GatewayCheckout" ADD COLUMN "reservationId" TEXT, ADD COLUMN "violationOrderId" TEXT;');
   await tcp.start();prisma=new PrismaClient({datasources:{db:{url:`postgresql://postgres:postgres@${tcp.getServerConn()}/postgres?schema=public&connection_limit=1&sslmode=disable`}},transactionOptions:{timeout:20000}});
   const customer=await prisma.user.create({data:{role:'CUSTOMER',fullName:'مشتری نمونه',phone:'09120000001',nationalId:'1234567891',passwordHash:'unused',services:[]}});
   const services=['REPAIR','TOWING','MOBILE_CARWASH','PERIODIC_SERVICE','INSPECTION'];

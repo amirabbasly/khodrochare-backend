@@ -18,8 +18,10 @@ function registerDriverAuth({ app, prisma, config, services, limit, io, sms }) {
     res.set('Cache-Control', 'no-store').json(await service.requestCode(input));
   });
   app.post(root + '/otp/verify', limit('driver-otp-verify', 60, 900), async (req, res) => {
-    const input = z.object({ ...code, remember: z.boolean().default(true) }).strict().parse(req.body);
-    const { session } = await service.consume(input);
+    const input = z.object({ ...code, remember: z.boolean().default(true),access:z.boolean().default(false) }).strict().parse(req.body);
+    const outcome=await service.consume(input);
+    if(outcome.registrationRequired)return res.set('Cache-Control','no-store').json(outcome);
+    const { session } = outcome;
     setSessionCookie(res, session, config, input.remember);
     res.set('Cache-Control', 'no-store').json(session);
   });

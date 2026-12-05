@@ -76,6 +76,7 @@ model User {
   earnings DriverEarning[]
   checkouts GatewayCheckout[]
   walletReceipts WalletReceipt[]
+  violationOrders VehicleViolationOrder[]
   walletEntries WalletEntry[]
   walletDebits WalletDebit[]
   hallListings HallListing[]
@@ -306,6 +307,8 @@ model Payment {
   checkouts GatewayCheckout[]
 }
 model GatewayCheckout {
+  violationOrderId String?
+  violationOrder VehicleViolationOrder? @relation(fields:[violationOrderId],references:[id])
   reservationId String?
   reservation RequestReservation? @relation(fields:[reservationId],references:[id])
   id String @id @default(uuid())
@@ -328,6 +331,26 @@ model GatewayCheckout {
   @@unique([userId,idempotencyKey])
   @@index([paymentId,status])
   @@index([reservationId,status])
+  @@index([violationOrderId,status])
+  @@index([userId,createdAt])
+}
+model VehicleViolationOrder {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id])
+  idempotencyKey String
+  variant String
+  amountToman Int
+  input Json
+  queryStatus String @default("PENDING")
+  queryStartedAt DateTime?
+  attempts Int @default(0)
+  result Json?
+  errorCode String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  checkouts GatewayCheckout[]
+  @@unique([userId,idempotencyKey])
   @@index([userId,createdAt])
 }
 model WalletWithdrawal {

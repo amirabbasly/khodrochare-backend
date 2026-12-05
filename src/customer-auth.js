@@ -54,7 +54,7 @@ function createCustomerAuth({ prisma, config, services, sms = createNiazpardaz(c
       await tx.$queryRaw`SELECT id FROM "CustomerOtpChallenge" WHERE id=${input.challengeId} FOR UPDATE`;
       const challenge = await tx.customerOtpChallenge.findUnique({ where: { id: input.challengeId } });
       if (input.contact && (accountRole !== 'CUSTOMER' || challenge?.purpose !== 'HALL_CONTACT' || challenge.context !== `hall:${input.contact.userId}:${input.contact.listingId}`)) return { error: invalidCode() };
-      if (!secret || !challenge || challenge.status !== 'SENT' || challenge.expiresAt <= now() || challenge.attempts >= MAX_ATTEMPTS || (input.changePhone ? challenge.purpose !== 'PROFILE_PHONE' || challenge.context !== `profile:${input.changePhone.userId}:${input.changePhone.oldPhone}` : accountRole === 'DRIVER' ? !['DRIVER_REGISTER', 'DRIVER_LOGIN', 'DRIVER_RESET_PASSWORD'].includes(challenge.purpose) || (reset ? challenge.purpose !== 'DRIVER_RESET_PASSWORD' : input.registration ? challenge.purpose !== 'DRIVER_REGISTER' : challenge.purpose !== 'DRIVER_LOGIN') : input.contact ? challenge.purpose !== 'HALL_CONTACT' : deletionUserId ? challenge.purpose !== 'DELETE_ACCOUNT' : reset ? challenge.purpose !== 'RESET_PASSWORD' : !['REGISTER', 'LOGIN'].includes(challenge.purpose))) return { error: invalidCode() };
+      if (!secret || !challenge || challenge.status !== 'SENT' || challenge.expiresAt <= now() || challenge.attempts >= MAX_ATTEMPTS || (input.changePhone ? challenge.purpose !== 'PROFILE_PHONE' || challenge.context !== `profile:${input.changePhone.userId}:${input.changePhone.oldPhone}` : accountRole === 'DRIVER' ? !['DRIVER_REGISTER', 'DRIVER_LOGIN', 'DRIVER_RESET_PASSWORD'].includes(challenge.purpose) || (reset ? challenge.purpose !== 'DRIVER_RESET_PASSWORD' : input.registration || input.access ? challenge.purpose !== 'DRIVER_REGISTER' : challenge.purpose !== 'DRIVER_LOGIN') : input.contact ? challenge.purpose !== 'HALL_CONTACT' : deletionUserId ? challenge.purpose !== 'DELETE_ACCOUNT' : reset ? challenge.purpose !== 'RESET_PASSWORD' : !['REGISTER', 'LOGIN'].includes(challenge.purpose))) return { error: invalidCode() };
       let deletingUser;
       if (deletionUserId) {
         await tx.$queryRaw`SELECT id FROM "User" WHERE id=${deletionUserId} FOR UPDATE`;
@@ -67,6 +67,10 @@ function createCustomerAuth({ prisma, config, services, sms = createNiazpardaz(c
         const attempts = challenge.attempts + 1;
         await tx.customerOtpChallenge.update({ where: { id: challenge.id }, data: { attempts, ...(attempts >= MAX_ATTEMPTS ? { status: 'LOCKED' } : {}) } });
         return { error: invalidCode() }; // Commit failed-attempt counters before throwing.
+      }
+      if(accountRole==='DRIVER'&&input.access&&!input.registration&&!reset&&!await tx.user.findUnique({where:{role_phone:{role:'DRIVER',phone:challenge.phone}}})){
+        // Registration will consume this same verified, phone-bound challenge.
+        return {registrationRequired:true,phone:challenge.phone,challengeId:challenge.id,expiresAt:challenge.expiresAt.toISOString(),retryAfterSeconds:Math.max(0,Math.ceil((challenge.createdAt.getTime()+RESEND_SECONDS*1000-now().getTime())/1000))};
       }
       await tx.customerOtpChallenge.update({ where: { id: challenge.id }, data: { status: 'USED', consumedAt: now() } });
       if (input.changePhone) {

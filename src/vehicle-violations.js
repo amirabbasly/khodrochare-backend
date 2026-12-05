@@ -41,10 +41,4 @@ function createVehicleViolations({config,redis,fetchImpl=fetch}){
  }
  return {inquire};
 }
-function registerVehicleViolations({app,auth,role,limit,config,redis,fetchImpl}){
- const service=createVehicleViolations({config,redis,fetchImpl});
- app.post('/api/v1/vehicles/violations',auth,role('CUSTOMER'),limit('vehicle-violations',10,3600),async(req,res)=>{
-  res.set('Cache-Control','no-store');res.json(await service.inquire(req.user.id,req.body));
- });
-}
-module.exports={input,normalizePlate,createVehicleViolations,registerVehicleViolations,ENDPOINT};
+module.exports={input,normalizePlate,createVehicleViolations,ENDPOINT};
