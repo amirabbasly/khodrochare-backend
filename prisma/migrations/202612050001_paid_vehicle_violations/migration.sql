@@ -1,7 +1,7 @@
 CREATE TABLE "VehicleViolationOrder" (
  "id" TEXT PRIMARY KEY,"userId" TEXT NOT NULL REFERENCES "User"("id"),
- "idempotencyKey" TEXT NOT NULL,"variant" TEXT NOT NULL CHECK("variant" IN ('SUMMARY','DETAIL')),
- "amountToman" INTEGER NOT NULL CHECK(("variant"='SUMMARY' AND "amountToman"=40000) OR ("variant"='DETAIL' AND "amountToman"=50000)),
+ "idempotencyKey" TEXT NOT NULL,"variant" TEXT NOT NULL CHECK("variant" IN ('SUMMARY','DETAIL','TOLLS')),
+ "amountToman" INTEGER NOT NULL CHECK(("variant" IN ('SUMMARY','TOLLS') AND "amountToman"=39000) OR ("variant"='DETAIL' AND "amountToman"=49000)),
  "input" JSONB NOT NULL,"queryStatus" TEXT NOT NULL DEFAULT 'PENDING' CHECK("queryStatus" IN ('PENDING','QUERYING','READY','FAILED')),
  "queryStartedAt" TIMESTAMP(3),"attempts" INTEGER NOT NULL DEFAULT 0,
  "result" JSONB,"errorCode" TEXT,"createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,"updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,

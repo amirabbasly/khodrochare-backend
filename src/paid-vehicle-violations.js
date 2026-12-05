@@ -2,8 +2,8 @@ const {z}=require('zod');
 const {HttpError}=require('./domain');
 const {input,createVehicleViolations}=require('./vehicle-violations');
 const prices=Object.freeze({SUMMARY:39000,DETAIL:49000});
-const purchase=input.extend({variant:z.enum(['SUMMARY','DETAIL']),idempotencyKey:z.string().uuid()}).strict();
-function selectResult(result,variant){return {...result,variant,data:{...result.data,...(variant==='SUMMARY'?{warnings:[]}:{}),warningsCount:result.data.warningsCount??result.data.warnings.length}};}
+const purchase=input.extend({variant:z.enum(['SUMMARY','DETAIL','TOLLS']),idempotencyKey:z.string().uuid()}).strict();
+function selectResult(result,variant){return {...result,variant,data:{...result.data,...(variant==='SUMMARY'?{warnings:[],warningsCount:null}:{}),warningsCount:variant==='SUMMARY'?null:(result.data.warningsCount??result.data.warnings.length)}};}
 function createPaidViolations({prisma,config,redis,gatewayService,fetchImpl}){
  const upstream=createVehicleViolations({config,redis,fetchImpl});
  async function owned(db,id,userId){const order=await db.vehicleViolationOrder.findUnique({where:{id}});if(!order||order.userId!==userId)throw new HttpError(404,'سفارش استعلام پیدا نشد.');return order;}
@@ -16,7 +16,7 @@ function createPaidViolations({prisma,config,redis,gatewayService,fetchImpl}){
    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${user.id}),hashtext(${idempotencyKey}))::text AS locked`;
    const found=await tx.vehicleViolationOrder.findUnique({where:{userId_idempotencyKey:{userId:user.id,idempotencyKey}}});
    if(found){if(found.variant!==variant||Object.keys(values).some(key=>found.input[key]!==values[key]))throw new HttpError(409,'اطلاعات سفارش پرداخت تغییر کرده است.');return found;}
-   return tx.vehicleViolationOrder.create({data:{userId:user.id,idempotencyKey,variant,input:values,amountToman:prices[variant]}});
+   return tx.vehicleViolationOrder.create({data:{userId:user.id,idempotencyKey,variant,input:values,amountToman:variant==='SUMMARY'||variant==='TOLLS'?39000:49000}});
   });
   return gatewayService.start(user,{violationOrderId:order.id,idempotencyKey});
  }
@@ -24,7 +24,7 @@ function createPaidViolations({prisma,config,redis,gatewayService,fetchImpl}){
   let order=await owned(prisma,id,userId);
   if(order.queryStatus==='QUERYING'&&order.queryStartedAt&&Date.now()-order.queryStartedAt.getTime()>=90000){await prisma.vehicleViolationOrder.updateMany({where:{id,queryStatus:'QUERYING',attempts:order.attempts,queryStartedAt:order.queryStartedAt},data:{queryStatus:'FAILED',errorCode:'QUERY_INTERRUPTED'}});order=await owned(prisma,id,userId);}
   const verified=await paid(prisma,order),latest=await prisma.gatewayCheckout.findFirst({where:{violationOrderId:id},orderBy:{createdAt:'desc'}});
-  return {id:order.id,variant:order.variant,amountToman:order.amountToman,input:order.input,paid:!!verified,idempotencyKey:order.idempotencyKey,checkoutStatus:latest?.status||null,queryStatus:order.queryStatus,attempts:order.attempts,canRetry:!!verified&&order.queryStatus!=='READY'&&order.attempts<5,result:verified&&order.queryStatus==='READY'?selectResult(order.result,order.variant):null,error:verified&&order.queryStatus==='FAILED'?'دریافت استعلام انجام نشد. بدون پرداخت مجدد می‌توانید دوباره تلاش کنید.':null};
+  return {id:order.id,variant:order.variant,amountToman:order.amountToman,input:order.input,paid:!!verified,idempotencyKey:order.idempotencyKey,checkoutStatus:latest?.status||null,queryStatus:order.queryStatus,attempts:order.attempts,canRetry:!!verified&&order.queryStatus!=='READY'&&order.attempts<5,result:verified&&order.queryStatus==='READY'?selectResult(order.result,order.variant==='TOLLS'?'SUMMARY':order.variant):null,error:verified&&order.queryStatus==='FAILED'?'دریافت استعلام انجام نشد. بدون پرداخت مجدد می‌توانید دوباره تلاش کنید.':null};
  }
  async function fulfill(userId,id){
   const order=await prisma.$transaction(async tx=>{
@@ -38,7 +38,8 @@ function createPaidViolations({prisma,config,redis,gatewayService,fetchImpl}){
   });
   if(!order)return get(userId,id);
   try{
-   const result=selectResult(await upstream.inquire(userId,order.input),order.variant);
+   const raw=order.variant==='SUMMARY'||order.variant==='TOLLS'?await upstream.inquireSummary(userId,order.input):await upstream.inquire(userId,order.input);
+   const result=selectResult(raw,order.variant);
    await prisma.vehicleViolationOrder.updateMany({where:{id,queryStatus:'QUERYING',attempts:order.attempts},data:{queryStatus:'READY',result,errorCode:null}});
   }catch{
    await prisma.vehicleViolationOrder.updateMany({where:{id,queryStatus:'QUERYING',attempts:order.attempts},data:{queryStatus:'FAILED',errorCode:'INQUIRY_FAILED'}});

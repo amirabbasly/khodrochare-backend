@@ -2,6 +2,7 @@ const {z}=require('zod');
 const {randomUUID,createHash}=require('node:crypto');
 const {HttpError,digits,validNationalId}=require('./domain');
 const ENDPOINT='https://s.api.ir/api/sw1/VehicleViolation';
+const SUMMARY_ENDPOINT='https://s.api.ir/api/sw1/VehicleViolationSummary';
 const text=max=>z.string().max(max).nullable().optional();
 const amount=z.union([z.string(),z.number().int().nonnegative().safe()]).transform(value=>String(value).replace(/[۰-۹٠-٩]/g,c=>digits(c)).replace(/[,٬\s]/g,'')).pipe(z.string().regex(/^\d{1,15}$/)).nullable().optional();
 function normalizePlate(value){
@@ -9,6 +10,7 @@ function normalizePlate(value){
  if(!match)return null;return `ایران ${match[1]} – ${match[2]} ${match[3]} ${match[4]}`;
 }
 const input=z.object({mobile:z.string().transform(value=>digits(value).trim().replace(/^\+98/,'0')).pipe(z.string().regex(/^09\d{9}$/)),nationalCode:z.string().transform(value=>digits(value).trim()).refine(validNationalId,'Invalid national ID'),plateNumber:z.string().max(60).transform(normalizePlate).refine(Boolean,'Invalid plate number')}).strict();
+const summaryDataSchema=z.object({plateChar:text(300),priceStatus:z.union([z.string().max(100),z.number()]).nullable().optional(),pageCount:z.number().int().min(0).max(10000).nullable().optional(),billID:text(50),payID:text(50),warningPrice:amount,inquirePrice:amount,enforcementInquiryNumber:text(100)});
 const warning=z.object({serialNumber:text(50),violationOccureDate:text(100),violationOccureTime:text(50),violationDeliveryType:z.object({description:text(300)}).nullable().optional(),violationAddress:text(2000),violationType:z.object({code:z.union([z.string().max(50),z.number()]).nullable().optional(),description:text(500)}).nullable().optional(),finalPrice:amount,billID:text(50),payID:text(50),hasImage:z.union([z.string().max(10),z.number()]).nullable().optional(),warningID:text(50),investigationAbility:z.union([z.string().max(10),z.number()]).nullable().optional(),warningDetailID:text(50)});
 const dataSchema=z.object({warnings:z.array(warning).max(1000).nullable().optional(),plateDictation:text(300),plateChar:text(300),complaintStatus:z.union([z.string().max(100),z.number()]).nullable().optional(),complaintDescription:text(1000),updateDate:text(100),inquiryDate:text(100),inquiryTime:text(100),priceStatus:z.union([z.string().max(100),z.number()]).nullable().optional(),pageCount:z.number().int().min(0).max(10000).nullable().optional(),trackingCode:text(100),billID:text(50),payID:text(50),warningPrice:amount,inquiryPrice:amount,enforcementInquiryNumber:text(100),warningId:text(100),inquiryPriceDictation:text(500)});
 async function readJson(response){
@@ -16,10 +18,10 @@ async function readJson(response){
  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>1048576)throw new Error('TOO_LARGE');chunks.push(Buffer.from(value));}return JSON.parse(Buffer.concat(chunks).toString('utf8'));}finally{await reader.cancel().catch(()=>{});}
 }
 function createVehicleViolations({config,redis,fetchImpl=fetch}){
- async function inquire(userId,body){
+ async function request(userId,body,{summary=false}={}){
   const values=input.parse(body),token=(config.VEHICLE_VIOLATION_TOKEN||'').trim().replace(/^Bearer\s+/i,'');
   if(!token||/[\r\n]/.test(token))throw new HttpError(503,'سرویس استعلام خلافی موقتاً در دسترس نیست.');
-  const fingerprint=createHash('sha256').update(JSON.stringify([userId,values])).digest('hex'),key='vehicle-violations:'+fingerprint,lockKey=key+':lock',owner=randomUUID();
+  const fingerprint=createHash('sha256').update(JSON.stringify([userId,summary?'SUMMARY':'DETAIL',values])).digest('hex'),key='vehicle-violations:'+fingerprint,lockKey=key+':lock',owner=randomUUID();
   let locked=false;
   try{
    const cached=await redis.get(key);if(cached)return JSON.parse(cached);
@@ -30,15 +32,15 @@ function createVehicleViolations({config,redis,fetchImpl=fetch}){
   try{
    try{const cached=await redis.get(key);if(cached)return JSON.parse(cached);}catch{throw new HttpError(503,'امکان انجام استعلام در حال حاضر وجود ندارد.');}
    let response,envelope;
-   try{response=await fetchImpl(ENDPOINT,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Accept:'application/json, text/plain',Authorization:'Bearer '+token},body:JSON.stringify(values),signal:AbortSignal.timeout(config.VEHICLE_VIOLATION_TIMEOUT_MS||30000)});if(!response.ok)throw new Error('UPSTREAM_HTTP');envelope=await readJson(response);}catch{throw new HttpError(502,'دریافت پاسخ استعلام انجام نشد. کمی بعد دوباره تلاش کنید.');}
+   try{response=await fetchImpl(summary?SUMMARY_ENDPOINT:ENDPOINT,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Accept:'application/json, text/plain',Authorization:'Bearer '+token},body:JSON.stringify(values),signal:AbortSignal.timeout(config.VEHICLE_VIOLATION_TIMEOUT_MS||30000)});if(!response.ok)throw new Error('UPSTREAM_HTTP');envelope=await readJson(response);}catch{throw new HttpError(502,'دریافت پاسخ استعلام انجام نشد. کمی بعد دوباره تلاش کنید.');}
    if(!envelope||typeof envelope.success!=='boolean')throw new HttpError(502,'پاسخ معتبر از سرویس استعلام دریافت نشد.');
    if(envelope.success!==true)throw new HttpError(422,'استعلام موفق نبود. شماره همراه، کد ملی و پلاک مالک خودرو را بررسی کنید.');
-   const parsed=dataSchema.safeParse(envelope.data);if(!parsed.success)throw new HttpError(502,'اطلاعات استعلام کامل یا معتبر نیست.');
-   const result={success:true,amountUnit:'IRR',data:{...parsed.data,warnings:parsed.data.warnings||[]}};
+   const parsed=(summary?summaryDataSchema:dataSchema).safeParse(envelope.data);if(!parsed.success)throw new HttpError(502,'اطلاعات استعلام کامل یا معتبر نیست.');
+   const result=summary?{success:true,amountUnit:'IRR',data:{...parsed.data,warningPrice:parsed.data.warningPrice??parsed.data.inquirePrice??null,warnings:[],warningsCount:null}}:{success:true,amountUnit:'IRR',data:{...parsed.data,warnings:parsed.data.warnings||[]}};
    // Short, user-specific cache prevents duplicate paid upstream calls. No DB history.
    await redis.set(key,JSON.stringify(result),'EX',120).catch(()=>{});return result;
   }finally{if(locked)await redis.eval("if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end return 0",1,lockKey,owner).catch(()=>{});}
  }
- return {inquire};
+ return {inquire:(userId,body)=>request(userId,body),inquireSummary:(userId,body)=>request(userId,body,{summary:true})};
 }
-module.exports={input,normalizePlate,createVehicleViolations,ENDPOINT};
+module.exports={input,normalizePlate,createVehicleViolations,ENDPOINT,SUMMARY_ENDPOINT};
