@@ -22,6 +22,7 @@ function registerOperator({app,prisma,redis,config,io,limit,geocoder}){
  require('../import-requests').registerImportReview({app,root,prisma});
  require('./locations').registerRequestLocations({app,root,prisma,config,id});
  app.post(root+'/locations/reverse',async(req,res)=>{const point=require('../domain').point.parse(req.body);const place=await geocoder.resolve(null,point);res.json({province:place.province||'',city:place.city||'',district:place.district||place.suburb||'',street:place.street||'',label:place.label,latitude:place.latitude,longitude:place.longitude});});
+ app.get(root+'/locations/search',async(req,res)=>{const {q}=z.object({q:z.string().trim().min(3).max(150)}).parse(req.query);res.json(await geocoder.search(q));});
  app.get(root+'/requests',async(req,res)=>{
   const q=paging.extend({status:z.enum(['ALL','PENDING','OPERATOR','ACCEPTED','ARRIVED','COMPLETED','CANCELLED','EXPIRED']).default('ALL')}).parse(req.query);
   const where={...(q.status==='PENDING'?{status:'PENDING',driverId:null,operatorConfirmedAt:null,createdAt:{gt:pendingRequestCutoff()}}:q.status==='OPERATOR'?{status:'PENDING',operatorConfirmedAt:{not:null}}:q.status==='EXPIRED'?{OR:[{status:'EXPIRED'},{status:'PENDING',driverId:null,operatorConfirmedAt:null,createdAt:{lte:pendingRequestCutoff()}}]}:q.status==='ALL'?{}:{status:q.status}),...(q.q?{AND:[{OR:[{vehicleName:{contains:q.q,mode:'insensitive'}},{vehiclePlate:{contains:q.q}},{customer:{fullName:{contains:q.q,mode:'insensitive'}}},{customer:{phone:{contains:q.q}}}]}]}:{})};
