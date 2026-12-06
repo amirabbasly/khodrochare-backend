@@ -28,7 +28,13 @@ function createPaidViolations({prisma,config,redis,gatewayService,fetchImpl}){
   let order=await owned(prisma,id,userId);
   if(order.queryStatus==='QUERYING'&&order.queryStartedAt&&Date.now()-order.queryStartedAt.getTime()>=90000){await prisma.vehicleViolationOrder.updateMany({where:{id,queryStatus:'QUERYING',attempts:order.attempts,queryStartedAt:order.queryStartedAt},data:{queryStatus:'FAILED',errorCode:'QUERY_INTERRUPTED'}});order=await owned(prisma,id,userId);}
   const verified=await paid(prisma,order),latest=await prisma.gatewayCheckout.findFirst({where:{violationOrderId:id},orderBy:{createdAt:'desc'}});
-  return {id:order.id,variant:order.variant,amountToman:order.amountToman,input:order.input,paid:!!verified,idempotencyKey:order.idempotencyKey,checkoutStatus:latest?.status||null,queryStatus:order.queryStatus,attempts:order.attempts,canRetry:!!verified&&order.queryStatus!=='READY'&&order.attempts<5,result:verified&&order.queryStatus==='READY'?selectResult(order.result,order.variant==='TOLLS'?'SUMMARY':order.variant):null,error:verified&&order.queryStatus==='FAILED'?'دریافت استعلام انجام نشد. بدون پرداخت مجدد می‌توانید دوباره تلاش کنید.':null};
+  return {id:order.id,variant:order.variant==='TOLLS'?'SUMMARY':order.variant,amountToman:order.amountToman,input:order.input,paid:!!verified,idempotencyKey:order.idempotencyKey,checkoutStatus:latest?.status||null,queryStatus:order.queryStatus,attempts:order.attempts,canRetry:!!verified&&order.queryStatus!=='READY'&&order.attempts<5,result:verified&&order.queryStatus==='READY'?selectResult(order.result,order.variant==='TOLLS'?'SUMMARY':order.variant):null,error:verified&&order.queryStatus==='FAILED'?'دریافت استعلام انجام نشد. بدون پرداخت مجدد می‌توانید دوباره تلاش کنید.':null};
+ }
+ async function history(userId){
+  const checkouts=await prisma.gatewayCheckout.findMany({where:{userId,purpose:'VIOLATION',status:'VERIFIED',mode:'live',violationOrderId:{not:null}},select:{violationOrderId:true,createdAt:true},orderBy:{createdAt:'desc'},take:100});
+  const ids=[...new Set(checkouts.map(row=>row.violationOrderId).filter(Boolean))];if(!ids.length)return {items:[]};
+  const orders=await prisma.vehicleViolationOrder.findMany({where:{id:{in:ids},userId,queryStatus:'READY'},orderBy:{createdAt:'desc'}});
+  return {items:orders.map(order=>({id:order.id,variant:order.variant==='TOLLS'?'SUMMARY':order.variant,amountToman:order.amountToman,input:order.input,createdAt:order.createdAt,result:selectResult(order.result,order.variant==='TOLLS'?'SUMMARY':order.variant)}))};
  }
  async function fulfill(userId,id){
   const order=await prisma.$transaction(async tx=>{
@@ -50,12 +56,13 @@ function createPaidViolations({prisma,config,redis,gatewayService,fetchImpl}){
   }
   return get(userId,id);
  }
- return {checkout,get,fulfill};
+ return {checkout,get,fulfill,history};
 }
 function registerPaidVehicleViolations({app,auth,role,limit,config,redis,prisma,gatewayService,fetchImpl}){
  const service=createPaidViolations({prisma,config,redis,gatewayService,fetchImpl});
  app.post('/api/v1/vehicles/violations',auth,role('CUSTOMER'),async(_req,_res)=>{throw new HttpError(402,'ابتدا یکی از گزینه‌های استعلام را انتخاب و هزینه آن را پرداخت کنید.');});
  app.post('/api/v1/vehicles/violations/checkout',auth,role('CUSTOMER'),limit('violation-checkout',20,3600),async(req,res)=>res.set('Cache-Control','no-store').status(201).json(await service.checkout(req.user,req.body)));
+ app.get('/api/v1/vehicles/violations/orders',auth,role('CUSTOMER'),async(req,res)=>res.set('Cache-Control','no-store').json(await service.history(req.user.id)));
  app.get('/api/v1/vehicles/violations/orders/:id',auth,role('CUSTOMER'),async(req,res)=>res.set('Cache-Control','no-store').json(await service.get(req.user.id,z.string().uuid().parse(req.params.id))));
  app.post('/api/v1/vehicles/violations/orders/:id/result',auth,role('CUSTOMER'),limit('violation-query',20,3600),async(req,res)=>{z.object({}).strict().parse(req.body);res.set('Cache-Control','no-store').json(await service.fulfill(req.user.id,z.string().uuid().parse(req.params.id)));});
 }

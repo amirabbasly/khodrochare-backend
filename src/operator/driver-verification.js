@@ -12,8 +12,9 @@ function registerDriverReviews({app,root,prisma,config,audit,io}){
  });
  async function driver(db,userId){const row=await db.user.findUnique({where:{id:userId},select:{...fields,role:true,deletedAt:true}});if(!row||row.role!=='DRIVER'||row.deletedAt)throw new d.HttpError(404,'امدادگر پیدا نشد.');return row;}
  app.get(root+'/driver-verifications',async(req,res)=>{
-  const q=z.object({status:z.enum(['ALL','PENDING','APPROVED','NEEDS_CORRECTION']).default('PENDING'),q:z.string().trim().max(100).default(''),page:z.coerce.number().int().min(1).max(10000).default(1),limit:z.coerce.number().int().min(1).max(50).default(20)}).parse(req.query);
-  const where={role:'DRIVER',deletedAt:null,...(q.status==='ALL'?{}:{verificationStatus:q.status}),...(q.q?{OR:[{fullName:{contains:q.q,mode:'insensitive'}},{phone:{contains:q.q}},{nationalId:{contains:q.q}}]}:{})};
+  const q=z.object({status:z.enum(['ALL','PENDING','APPROVED','NEEDS_CORRECTION']).default('PENDING'),q:z.string().trim().max(100).default(''),phones:z.string().max(600).optional(),page:z.coerce.number().int().min(1).max(10000).default(1),limit:z.coerce.number().int().min(1).max(50).default(20)}).parse(req.query);
+  const phones=q.phones? [...new Set(q.phones.split(',').filter(Boolean).map(value=>d.phone.parse(value)))]:null;
+  const where={role:'DRIVER',deletedAt:null,...(q.status==='ALL'?{}:{verificationStatus:q.status}),...(phones?{phone:{in:phones}}:q.q?{OR:[{fullName:{contains:q.q,mode:'insensitive'}},{phone:{contains:q.q}},{nationalId:{contains:q.q}}]}:{})};
   const [total,items]=await Promise.all([prisma.user.count({where}),prisma.user.findMany({where,select:fields,orderBy:[{createdAt:'asc'},{id:'asc'}],take:q.limit,skip:(q.page-1)*q.limit})]);
   res.json({items,pagination:{page:q.page,limit:q.limit,total,totalPages:Math.max(1,Math.ceil(total/q.limit))}});
  });
