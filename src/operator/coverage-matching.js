@@ -1,6 +1,6 @@
 'use strict';
-const normalize=value=>String(value||'').replace(/[آأإٱ]/g,'ا').replace(/[\u064b-\u065f\u0670]/g,'').replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[\s‌\-،,؛;/()]+/g,'').toLowerCase();
-function cityKey(value){const text=normalize(value);if(text.includes('تهران'))return 'تهران';return text.replace(/^(استان|شهرستان|شهر)/,'');}
+const normalize=value=>String(value||'').normalize('NFKC').replace(/[آأإٱ]/g,'ا').replace(/[\u064b-\u065f\u0670]/g,'').replace(/[يى]/g,'ی').replace(/ك/g,'ک').replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[\s\u200c\-،,؛;/()ـ]+/g,'').toLocaleLowerCase('fa');
+function cityKey(value){const text=normalize(value).replace(/^(?:استان|شهرستان|شهر)/,'');if(text.includes('تهران'))return 'تهران';return text;}
 function createAreaMatcher(catalog){
  const areas=new Map(catalog.areas.map(v=>[v.id,v])),children=new Map(),parents=new Map(),neighbors=new Map();
  function add(map,key,value){const items=map.get(key)||new Set();items.add(value);map.set(key,items);}

@@ -1,14 +1,24 @@
 const { hash, HttpError } = require('./domain');
+const TEHRAN_NEIGHBORHOODS = [
+  'تجریش', 'میدان تجریش', 'نیاوران', 'جماران', 'زعفرانیه', 'ولنجک', 'الهیه', 'فرشته',
+  'قیطریه', 'پاسداران', 'هروی', 'اقدسیه', 'دارآباد', 'سعادت آباد', 'شهرک غرب', 'مرزداران',
+  'پونک', 'جنت آباد', 'صادقیه', 'تهرانپارس', 'نارمک', 'حکیمیه', 'اکباتان', 'ستارخان',
+  'یوسف آباد', 'امیرآباد', 'ونک', 'گیشا', 'میرداماد', 'عباس آباد', 'منیریه', 'نازی آباد',
+  'بازار تهران', 'میدان ونک', 'میدان آزادی', 'میدان ولیعصر',
+];
+function normalizePersian(value) {
+  return String(value || '').replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/[‌\s]+/g, ' ').trim().toLocaleLowerCase('fa');
+}
 function addressFeature(feature) {
   const p = feature.properties || {};
   const [longitude, latitude] = feature.geometry?.coordinates || [];
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
   if (p.countrycode && p.countrycode.toLowerCase() !== 'ir') return null;
-  const city = p.city || p.town || p.village || p.county || p.state || '';
+  const city = p.city || p.town || p.village || p.municipality || p.county || '';
   const district = p.district || p.suburb || p.locality || p.neighbourhood || '';
   const street = p.street || p.name || district || '';
-  const province = p.state || p.county || city;
-  const label = [...new Set([province, city, street].filter(Boolean))].join('، ').slice(0, 300);
+  const province = p.state || p.province || '';
+  const label = [...new Set([province, city, district, street].filter(Boolean))].join('، ').slice(0, 300);
   if (!label) return null;
   return { id: hash(JSON.stringify([latitude, longitude, label])), latitude, longitude, province, city, district, street, label };
 }
@@ -47,6 +57,13 @@ function createGeocoder({ redis, config }) {
     place.id = hash(JSON.stringify([place.latitude, place.longitude, place.label]));
     return place;
   }
-  return { search: query => fetchPlaces('/api', { q: query, limit: 5, countrycode: 'IR', layer: 'street' }), resolve };
+  async function search(query) {
+    const normalized = normalizePersian(query);
+    const knownTehranArea = TEHRAN_NEIGHBORHOODS.some(area => normalized.includes(normalizePersian(area)));
+    const contextualQuery = knownTehranArea && !normalized.includes('تهران') ? `${query} تهران` : query;
+    // Search all Photon layers: district and locality matches matter for Iranian neighborhood names.
+    return fetchPlaces('/api', { q: contextualQuery, limit: 10, countrycode: 'IR', lang: 'fa' });
+  }
+  return { search, resolve };
 }
 module.exports = { createGeocoder, addressFeature };
