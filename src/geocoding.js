@@ -5,11 +5,12 @@ function addressFeature(feature) {
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
   if (p.countrycode && p.countrycode.toLowerCase() !== 'ir') return null;
   const city = p.city || p.town || p.village || p.county || p.state || '';
-  const street = p.street || p.name || p.district || '';
+  const district = p.district || p.suburb || p.locality || p.neighbourhood || '';
+  const street = p.street || p.name || district || '';
   const province = p.state || p.county || city;
   const label = [...new Set([province, city, street].filter(Boolean))].join('، ').slice(0, 300);
   if (!label) return null;
-  return { id: hash(JSON.stringify([latitude, longitude, label])), latitude, longitude, province, city, street, label };
+  return { id: hash(JSON.stringify([latitude, longitude, label])), latitude, longitude, province, city, district, street, label };
 }
 function createGeocoder({ redis, config }) {
   async function fetchPlaces(path, params) {

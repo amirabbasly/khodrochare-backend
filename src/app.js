@@ -57,7 +57,7 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
   require('./driver-auth').registerDriverAuth({ app, prisma, config, services: s, limit, io, sms: otpSms });
   require('./showrooms/routes').registerShowrooms({app,prisma,redis,config,auth,role,limit,services:s,sms:otpSms});
   require('./import-requests').registerImportRequests({app,prisma,redis,auth,limit});
-  require('./operator/routes').registerOperator({app,prisma,redis,config,io,limit});
+  require('./operator/routes').registerOperator({app,prisma,redis,config,io,limit,geocoder});
   app.get('/health/live', (req, res) => res.json({ status: 'ok' }));
   const gatewayService=require('./gateway-payments').createGatewayPayments(prisma,config);
   require('./push-notifications').registerPush({app,prisma,config,auth,limit});

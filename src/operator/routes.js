@@ -10,7 +10,7 @@ const person={id:true,role:true,fullName:true,phone:true,nationalId:true,isActiv
 const requestInclude={reservation:true,customer:{select:person},driver:{select:person},payment:{select:{id:true,status:true,method:true,cashReportedAt:true,serviceToman:true,partsToman:true,amountToman:true,reservationToman:true,commissionToman:true,driverShareToman:true,verifiedAt:true,checkouts:{select:{id:true,status:true,mode:true,refId:true,errorCode:true,createdAt:true,verifiedAt:true}}}}};
 const guidance='لطفاً با امدادخواه تماس بگیرید و بار را به یکی از بچه‌های امدادی بسپرید و پرداخت را به شکل آنلاین از طریق اپلیکیشن یا در محل پیگیری کنید.';
 const pageData=(q,total,items)=>({items,pagination:{page:q.page,limit:q.limit,total,totalPages:Math.max(1,Math.ceil(total/q.limit))}});
-function registerOperator({app,prisma,redis,config,io,limit}){
+function registerOperator({app,prisma,redis,config,io,limit,geocoder}){
  const root='/api/v1/operator';
  app.use(root,operatorAuth(config,redis),limit('operator-panel',180,60),(_req,res,next)=>{res.set('Cache-Control','no-store');next();});
  const audit=(tx,actor,action,targetId,details={})=>tx.operatorAudit.create({data:{id:randomUUID(),actorId:actor.id,actorRole:actor.role,actorName:actor.name,action,targetId,details}});
@@ -21,6 +21,7 @@ function registerOperator({app,prisma,redis,config,io,limit}){
  require('../showrooms/operator').registerShowroomReview({app,root,prisma,audit,config});
  require('../import-requests').registerImportReview({app,root,prisma});
  require('./locations').registerRequestLocations({app,root,prisma,config,id});
+ app.post(root+'/locations/reverse',async(req,res)=>{const point=require('../domain').point.parse(req.body);const place=await geocoder.resolve(null,point);res.json({province:place.province||'',city:place.city||'',district:place.district||place.suburb||'',street:place.street||'',label:place.label,latitude:place.latitude,longitude:place.longitude});});
  app.get(root+'/requests',async(req,res)=>{
   const q=paging.extend({status:z.enum(['ALL','PENDING','OPERATOR','ACCEPTED','ARRIVED','COMPLETED','CANCELLED','EXPIRED']).default('ALL')}).parse(req.query);
   const where={...(q.status==='PENDING'?{status:'PENDING',driverId:null,operatorConfirmedAt:null,createdAt:{gt:pendingRequestCutoff()}}:q.status==='OPERATOR'?{status:'PENDING',operatorConfirmedAt:{not:null}}:q.status==='EXPIRED'?{OR:[{status:'EXPIRED'},{status:'PENDING',driverId:null,operatorConfirmedAt:null,createdAt:{lte:pendingRequestCutoff()}}]}:q.status==='ALL'?{}:{status:q.status}),...(q.q?{AND:[{OR:[{vehicleName:{contains:q.q,mode:'insensitive'}},{vehiclePlate:{contains:q.q}},{customer:{fullName:{contains:q.q,mode:'insensitive'}}},{customer:{phone:{contains:q.q}}}]}]}:{})};
