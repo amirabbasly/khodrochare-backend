@@ -18,7 +18,7 @@ function registerPaymentLinks({ app, root, prisma, config, limit }) {
     createdByName: item.createdByName, createdAt: item.createdAt,
     expiresAt: item.expiresAt, paidAt: item.paidAt,
     status: item.status === 'PAID' ? 'PAID' : item.expiresAt <= new Date() ? 'EXPIRED' : item.status,
-    paymentUrl: item.checkout?.status === 'PENDING' && item.status !== 'PAID' && item.expiresAt > new Date() ? provider.redirect(item.checkout.authority, item.checkout.mode) : null,
+    paymentUrl: item.checkout?.status === 'PENDING' && item.status !== 'PAID' && item.expiresAt > new Date() && provider.redirect(item.checkout.authority, item.checkout.mode) ? require('../payment-entry-url').paymentEntryUrl(provider.redirect(item.checkout.authority, item.checkout.mode)) : null,
     refId: item.checkout?.refId || null, gatewayStatus: item.checkout?.status || null,
   });
 

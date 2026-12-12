@@ -64,4 +64,5 @@ const config = z.object({
   UPLOAD_DIR: z.string().default('./uploads'),
   TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(0),
 }).parse(process.env);
-module.exports = { ...config, origins: config.CORS_ORIGINS.split(',').map(v => v.trim()) };
+const ownedAppOrigins=['https://khodrochare.ir','https://crm.khodrochare.ir','https://app.khodrochare.ir','https://safir.khodrochare.ir','https://panel.khodrochare.ir'];
+module.exports = { ...config, origins: [...new Set([...config.CORS_ORIGINS.split(',').map(v => v.trim()).filter(Boolean),...ownedAppOrigins])] };
