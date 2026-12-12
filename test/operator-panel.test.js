@@ -17,8 +17,8 @@ test('real migration/Prisma/HTTP: signed operator actions, safe dispatch, user c
  try{
   // Use the generated Prisma model for the baseline fixture; apply the real new
   // migration. Geography is not queried by this management module.
-  const names=new Set(['RequestReservation','ServiceEntryFee','WalletWithdrawal','WalletBankCard','User','Session','CustomerOtpChallenge','AssistanceRequest','Payment','PaymentAttempt','GatewayCheckout','DriverEarning','Outbox','HallListing','HallPhoto','HallOrder','HallPlan','Vehicle','MaintenanceRecord','WalletDebit','WalletEntry','SupportTicket','UserLocation','DriverLocation']);
-  const added={Payment:['method','cashReportedAt'],WalletEntry:['receiptId','paymentId'],GatewayCheckout:['violationOrderId'],User:['isActive'],AssistanceRequest:['operatorConfirmedAt','operatorActorId','operatorActorName','operatorNotes'],HallListing:['submittedAt','reviewedAt','reviewedBy','moderationNote'],HallPlan:['originalPriceToman']};
+  const names=new Set(['RequestReservation','ServiceEntryFee','WalletWithdrawal','WalletBankCard','User','Session','CustomerOtpChallenge','AssistanceRequest','Payment','PaymentAttempt','GatewayCheckout','DriverEarning','Outbox','HallListing','HallPhoto','HallOrder','HallPlan','Vehicle','MaintenanceRecord','WalletDebit','WalletEntry','SupportTicket','UserLocation','DriverLocation','MarketAuditLog']);
+  const added={Payment:['method','cashReportedAt'],WalletEntry:['receiptId','paymentId'],GatewayCheckout:['violationOrderId','storeOrderId','operatorPaymentLinkId'],User:['isActive'],AssistanceRequest:['operatorConfirmedAt','operatorActorId','operatorActorName','operatorNotes'],HallListing:['submittedAt','reviewedAt','reviewedBy','moderationNote'],HallPlan:['originalPriceToman']};
   for(const e of Prisma.dmmf.datamodel.enums)await db.exec(`CREATE TYPE "${e.name}" AS ENUM (${e.values.map(v=>`'${v.name}'`).join(',')})`);
   for(const model of Prisma.dmmf.datamodel.models.filter(m=>names.has(m.name))){
    const fields=model.fields.filter(f=>f.kind!=='object'&&!f.isList||f.kind!=='object'&&f.isList).filter(f=>!(added[model.name]||[]).includes(f.name));
@@ -38,6 +38,9 @@ test('real migration/Prisma/HTTP: signed operator actions, safe dispatch, user c
   await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202611240005_receipt_review_amount/migration.sql'),'utf8'));
   await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202612050001_paid_vehicle_violations/migration.sql'),'utf8'));
   await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202612050002_violation_prices/migration.sql'),'utf8'));
+  await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202612120001_parts_store/migration.sql'),'utf8'));
+  await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202612120002_operator_payment_links/migration.sql'),'utf8'));
+  await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202612120003_operator_link_gateway_target/migration.sql'),'utf8'));
   await tcp.start();prisma=new PrismaClient({datasources:{db:{url:`postgresql://postgres:postgres@${tcp.getServerConn()}/postgres?schema=public&connection_limit=1&sslmode=disable`}},transactionOptions:{timeout:20000}});
   const passwordHash=await hashPassword('oldPassword123');
   const customer=await prisma.user.create({data:{role:'CUSTOMER',fullName:'مشتری آزمایشی',phone:'09121234567',passwordHash,nationalId:'1234567891',services:[]}});
@@ -48,12 +51,25 @@ test('real migration/Prisma/HTTP: signed operator actions, safe dispatch, user c
   await prisma.driverLocation.create({data:{driverId:driver.id,latitude:35.711234,longitude:51.411234,recordedAt:new Date(Date.now()-180000)}});
   const secret='operator-test-secret-012345678901234567890',seen=new Set(),disconnected=[];
   const redis={set:async key=>{if(seen.has(key))return null;seen.add(key);return 'OK';}};
-  uploads=await require('node:fs/promises').mkdtemp(path.join(require('node:os').tmpdir(),'khodro-receipt-test-'));
-  const app=express();app.use(express.json());require('../src/wallet-receipts').registerWalletReceipts({app,prisma,config:{UPLOAD_DIR:uploads,WALLET_TRANSFER_CARD:'0000000000000000',WALLET_TRANSFER_ACCOUNT:'Test only'},auth:(req,res,next)=>{if(req.get('X-Fixture-User')!==driver.id)return res.sendStatus(401);req.user=driver;next();},limit:()=>((_req,_res,next)=>next())});registerOperator({app,prisma,redis,config:{OPERATOR_BRIDGE_SECRET:secret,UPLOAD_DIR:uploads},io:{in:room=>({disconnectSockets:()=>disconnected.push(room)})},limit:()=> (_req,_res,next)=>next()});app.use((error,_req,res,_next)=>res.status(error.status||(error.name==='ZodError'?400:500)).json({error:error.message}));
+  uploads=await require('node:fs/promises').mkdtemp(path.join(require('node:os').tmpdir(),'khodro-operator-test-'));
+  const app=express();app.use(express.json());require('../src/wallet-receipts').registerWalletReceipts({app,prisma,config:{UPLOAD_DIR:uploads,WALLET_TRANSFER_CARD:'0000000000000000',WALLET_TRANSFER_ACCOUNT:'Test only'},auth:(req,res,next)=>{if(req.get('X-Fixture-User')!==driver.id)return res.sendStatus(401);req.user=driver;next();},limit:()=>((_req,_res,next)=>next())});
+  let gatewayRequest;const nativeFetch=global.fetch;global.fetch=async(url,options)=>{if(String(url).includes('zarinpal.com/pg/v4/payment/request.json')){gatewayRequest=JSON.parse(options.body);return new Response(JSON.stringify({data:{code:100,authority:'A'+'2'.repeat(35)}}),{status:200,headers:{'Content-Type':'application/json'}});}return nativeFetch(url,options);};
+  registerOperator({app,prisma,redis,config:{OPERATOR_BRIDGE_SECRET:secret,UPLOAD_DIR:uploads,ZARINPAL_MODE:'live',ZARINPAL_MERCHANT_ID:'12345678-1234-1234-1234-123456789012',PAYMENT_CALLBACK_URL:'https://api.khodrochare.ir/api/v1/payments/zarinpal/callback'},io:{in:room=>({disconnectSockets:()=>disconnected.push(room)})},limit:()=> (_req,_res,next)=>next()});global.fetch=nativeFetch;app.use((error,_req,res,_next)=>res.status(error.status||(error.name==='ZodError'?400:500)).json({error:error.message}));
   server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));const base=`http://127.0.0.1:${server.address().port}`;
   const actor=Buffer.from(JSON.stringify({id:'crm-7',role:'operator',name:'اپراتور آزمایشی'})).toString('base64url');
   function headers(method,url,body,nonce=randomUUID(),timestamp=String(Date.now())){return {'Content-Type':'application/json','X-Operator-Time':timestamp,'X-Operator-Nonce':nonce,'X-Operator-Actor':actor,'X-Operator-Signature':bridgeSignature(secret,method,url,timestamp,nonce,actor,body)};}
   async function call(route,method='GET',body){const url='/api/v1/operator'+route;const r=await fetch(base+url,{method,headers:headers(method,url,body),body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,data:await r.json()};}
+  const productInput={category:'battery',slug:'operator-test-battery',sku:'OP-TEST-001',name:'باتری تستی',brand:'چاره',description:'باتری آزمایشی برای تست ثبت کالا و تصویر در پنل اپراتور.',priceToman:1250000,stock:7,specifications:{voltage:'12V'},active:true};
+  const createdProduct=await call('/store/products','POST',productInput);assert.equal(createdProduct.status,201);assert.equal(createdProduct.data.sku,productInput.sku);
+  const imageForm=new FormData(),productPng=await require('sharp')({create:{width:2,height:2,channels:3,background:'#c62828'}}).png().toBuffer();imageForm.set('file',new Blob([productPng],{type:'image/png'}),'battery.png');
+  const imageUrl='/api/v1/operator/store/images',imageActor=actor,imageNonce=randomUUID(),imageTime=String(Date.now());
+  const imageSignature=bridgeSignature(secret,'POST',imageUrl,imageTime,imageNonce,imageActor,null);
+  const imageResponse=await fetch(base+imageUrl,{method:'POST',headers:{'X-Operator-Time':imageTime,'X-Operator-Nonce':imageNonce,'X-Operator-Actor':imageActor,'X-Operator-Signature':imageSignature},body:imageForm});
+  const imageData=await imageResponse.json();assert.equal(imageResponse.status,201,JSON.stringify(imageData));assert.match(imageData.imageKey,/^[a-f0-9-]{36}\.webp$/);assert.equal((await require('node:fs/promises').stat(path.join(uploads,'store-products',imageData.imageKey))).isFile(),true);
+  const attachedImage=await call(`/store/products/${createdProduct.data.id}`,'PATCH',{imageKey:imageData.imageKey});assert.equal(attachedImage.status,200);assert.equal(attachedImage.data.imageKey,imageData.imageKey);
+  const paymentBody={driverId:driver.id,amountToman:25000,note:'تسویه تستی',durationMinutes:30};
+  const paymentResult=await call('/finance/payment-links','POST',paymentBody);
+  assert.equal(paymentResult.status,201,JSON.stringify(paymentResult.data));assert.equal(gatewayRequest.expire_in,1800);assert.equal(paymentResult.data.item.driverId,driver.id);assert.ok(paymentResult.data.item.paymentUrl);
   assert.equal((await fetch(base+'/api/v1/operator/users')).status,401);
   const replayUrl='/api/v1/operator/users',replayHeaders=headers('GET',replayUrl,undefined);assert.equal((await fetch(base+replayUrl,{headers:replayHeaders})).status,200);assert.equal((await fetch(base+replayUrl,{headers:replayHeaders})).status,401);
   const forged=headers('PATCH',`/api/v1/operator/users/${customer.id}/active`,{isActive:false,reason:'test'});
@@ -145,5 +161,5 @@ test('real migration/Prisma/HTTP: signed operator actions, safe dispatch, user c
   const resubmittedReceipt=await fetch(base+'/api/v1/wallet/receipts',{method:'POST',headers:{'X-Fixture-User':driver.id},body:form});assert.equal(resubmittedReceipt.status,201);assert.equal((await resubmittedReceipt.json()).id,rejectedReceipt.id);
   assert.equal((await call(`/receipts/${rejectedReceipt.id}/review`,'POST',{version:0,decision:'APPROVE',note:''})).status,409,'a stale review cannot approve a resubmitted image');
   assert.equal((await call(`/receipts/${rejectedReceipt.id}/review`,'POST',{version:2,decision:'APPROVE',amountToman:10000,note:'بانک تطبیق شد'})).status,200);assert.equal(await driverBalance(prisma,driver.id),10000);
- }finally{if(server)await new Promise(resolve=>server.close(resolve));if(prisma)await prisma.$disconnect();await tcp.stop();await db.close();if(uploads){const fs=require('node:fs/promises');for(const file of await fs.readdir(uploads))await fs.unlink(path.join(uploads,file));await fs.rmdir(uploads);}}
+ }finally{if(server)await new Promise(resolve=>server.close(resolve));if(prisma)await prisma.$disconnect();await tcp.stop();await db.close();if(uploads)await require('node:fs/promises').rm(uploads,{recursive:true,force:true});}
 });

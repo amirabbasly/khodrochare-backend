@@ -22,6 +22,7 @@ function registerOperator({app,prisma,redis,config,io,limit,geocoder}){
  require('../import-requests').registerImportReview({app,root,prisma});
  require('./locations').registerRequestLocations({app,root,prisma,config,id});
  require('./payment-links').registerPaymentLinks({app,root,prisma,config,limit});
+ require('./store').registerOperatorStore({app,root,prisma,config});
  app.post(root+'/locations/reverse',async(req,res)=>{const point=require('../domain').point.parse(req.body);const place=await geocoder.resolve(null,point);res.json({province:place.province||'',city:place.city||'',district:place.district||place.suburb||'',street:place.street||'',label:place.label,latitude:place.latitude,longitude:place.longitude});});
  app.get(root+'/locations/search',async(req,res)=>{const {q}=z.object({q:z.string().trim().min(3).max(150)}).parse(req.query);res.json(await geocoder.search(q));});
  app.get(root+'/requests',async(req,res)=>{

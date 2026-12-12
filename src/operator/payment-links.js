@@ -10,7 +10,7 @@ function registerPaymentLinks({ app, root, prisma, config, limit }) {
     driverId: z.string().uuid(),
     amountToman: z.number().int().min(require('../gateway-limits').gatewayMinimum(config)).max(100000000),
     note: z.string().trim().min(2).max(160),
-    durationHours: z.number().int().min(1).max(720),
+    durationMinutes: z.number().int().min(30).max(45*24*60),
   }).strict();
   const present = (item) => ({
     id: item.id, driverId: item.driverId, driverName: item.driver.fullName,
@@ -43,7 +43,7 @@ function registerPaymentLinks({ app, root, prisma, config, limit }) {
     const driver = await prisma.user.findFirst({ where: { id: input.driverId, role: 'DRIVER', isActive: true, deletedAt: null }, select: { id: true, fullName: true, phone: true } });
     if (!driver || !/^09\d{9}$/.test(driver.phone)) throw new HttpError(400, 'امدادگر فعال با شماره همراه معتبر انتخاب کنید.');
     const id = randomUUID();
-    const expiresAt = new Date(Date.now() + input.durationHours * 3600000);
+    const expiresAt = new Date(Date.now() + input.durationMinutes * 60000);
     const link = await prisma.operatorPaymentLink.create({ data: {
       id, driverId: driver.id, amountToman: input.amountToman, note: input.note,
       expiresAt, createdById: req.operatorActor.id, createdByName: req.operatorActor.name,
@@ -57,7 +57,7 @@ function registerPaymentLinks({ app, root, prisma, config, limit }) {
       } });
       const callback = new URL(config.PAYMENT_CALLBACK_URL || 'https://api.khodrochare.ir/api/v1/payments/zarinpal/callback');
       callback.searchParams.set('checkout', checkout.id);
-      const result = await provider.request({ amountToman: input.amountToman, callbackUrl: callback.href, description: 'پرداخت مالی امدادگر خودرو چاره', mobile: driver.phone });
+      const result = await provider.request({ amountToman: input.amountToman, callbackUrl: callback.href, description: 'پرداخت مالی امدادگر خودرو چاره', mobile: driver.phone, expireIn: input.durationMinutes * 60 });
       checkout = await prisma.gatewayCheckout.update({ where: { id: checkout.id }, data: { authority: result.authority, status: 'PENDING' } });
     } catch (error) {
       await prisma.operatorPaymentLink.update({ where: { id }, data: { status: 'FAILED' } });
