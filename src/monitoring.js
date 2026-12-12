@@ -2,7 +2,7 @@ const { z } = require('zod');
 const { randomBytes } = require('node:crypto');
 const d = require('./domain');
 
-function registerMonitoring({ app, prisma, redis, config, auth, limit, geocoder, io, sms }) {
+function registerMonitoring({ app, prisma, redis, config, auth, limit, geocoder, io, sms, gatewayService }) {
   app.post('/api/v1/admin/session', limit('admin-login', 5, 900), async (req, res) => {
     const input = z.object({ username: z.string().max(100), password: z.string().min(1).max(128) }).strict().parse(req.body);
     if (!config.ADMIN_PASSWORD_HASH) throw new d.HttpError(503, 'Admin login is not configured');
@@ -23,6 +23,7 @@ function registerMonitoring({ app, prisma, redis, config, auth, limit, geocoder,
   app.delete('/api/v1/admin/session', admin, async (req, res) => { await redis.del(`admin:session:${d.hash(req.adminToken)}`); res.status(204).end(); });
   app.get('/api/v1/admin/overview', admin, async (req, res) => res.json(await overview(prisma, config.LOCATION_MAX_AGE_SECONDS)));
   require('./market/routes').registerMarket({app,prisma,redis,config,auth,admin,limit});
+  require('./store/routes').registerStore({app,prisma,config,auth,role:(value)=>(req,res,next)=>req.user?.role===value?next():next(new d.HttpError(403,`${value} role required`)),admin,limit,gatewayService});
   require('./customer-care').registerCustomerCare({app,prisma,auth,admin,limit});
   require('./hall/routes').registerHall({app,prisma,redis,config,auth,admin,limit,io,sms});
   require('./profile').registerProfile({app,prisma,config,auth,limit,io,sms});

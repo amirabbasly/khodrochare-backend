@@ -85,6 +85,8 @@ model User {
   hallPurchases HallConversation[] @relation("HallBuyer")
   hallSales HallConversation[] @relation("HallSeller")
   hallMessages HallMessage[]
+  storeOrders StoreOrder[]
+  operatorPaymentLinks OperatorPaymentLink[]
   createdAt DateTime @default(now())
   @@index([role, verificationStatus, createdAt])
   @@unique([role, phone])
@@ -307,6 +309,10 @@ model Payment {
   checkouts GatewayCheckout[]
 }
 model GatewayCheckout {
+  operatorPaymentLinkId String? @unique
+  operatorPaymentLink OperatorPaymentLink? @relation(fields:[operatorPaymentLinkId],references:[id])
+  storeOrderId String?
+  storeOrder StoreOrder? @relation(fields:[storeOrderId],references:[id])
   violationOrderId String?
   violationOrder VehicleViolationOrder? @relation(fields:[violationOrderId],references:[id])
   reservationId String?
@@ -332,7 +338,67 @@ model GatewayCheckout {
   @@index([paymentId,status])
   @@index([reservationId,status])
   @@index([violationOrderId,status])
+  @@index([storeOrderId,status])
+  @@index([operatorPaymentLinkId,status])
   @@index([userId,createdAt])
+}
+model OperatorPaymentLink {
+  id String @id @default(uuid())
+  driverId String
+  driver User @relation(fields:[driverId],references:[id])
+  amountToman Int
+  note String
+  expiresAt DateTime
+  createdById String
+  createdByName String
+  status String @default("PENDING")
+  checkout GatewayCheckout?
+  createdAt DateTime @default(now())
+  paidAt DateTime?
+  @@index([driverId,createdAt])
+  @@index([status,expiresAt])
+}
+model StoreProduct {
+  id String @id @default(uuid())
+  category String
+  slug String @unique
+  sku String @unique
+  name String
+  brand String @default("")
+  description String
+  priceToman Int
+  stock Int @default(0)
+  imageKey String?
+  specifications Json @default("{}")
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([active,category,createdAt])
+}
+model StoreOrder {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId],references:[id])
+  status String @default("PENDING_PAYMENT")
+  paymentMode String?
+  items Json
+  totalToman Int
+  recipientName String
+  phone String
+  province String
+  city String
+  address String
+  postalCode String
+  idempotencyKey String
+  reserveUntil DateTime
+  createdAt DateTime @default(now())
+  paidAt DateTime?
+  shippedAt DateTime?
+  deliveredAt DateTime?
+  checkouts GatewayCheckout[]
+  @@unique([userId,idempotencyKey])
+  @@index([userId,createdAt])
+  @@index([status,createdAt])
 }
 model VehicleViolationOrder {
   id String @id @default(uuid())

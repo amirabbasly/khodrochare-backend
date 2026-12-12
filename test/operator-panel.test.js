@@ -18,7 +18,7 @@ test('real migration/Prisma/HTTP: signed operator actions, safe dispatch, user c
   // Use the generated Prisma model for the baseline fixture; apply the real new
   // migration. Geography is not queried by this management module.
   const names=new Set(['RequestReservation','ServiceEntryFee','WalletWithdrawal','WalletBankCard','User','Session','CustomerOtpChallenge','AssistanceRequest','Payment','PaymentAttempt','GatewayCheckout','DriverEarning','Outbox','HallListing','HallPhoto','HallOrder','HallPlan','Vehicle','MaintenanceRecord','WalletDebit','WalletEntry','SupportTicket','UserLocation','DriverLocation']);
-  const added={Payment:['method','cashReportedAt'],WalletEntry:['receiptId','paymentId'],User:['isActive'],AssistanceRequest:['operatorConfirmedAt','operatorActorId','operatorActorName','operatorNotes'],HallListing:['submittedAt','reviewedAt','reviewedBy','moderationNote'],HallPlan:['originalPriceToman']};
+  const added={Payment:['method','cashReportedAt'],WalletEntry:['receiptId','paymentId'],GatewayCheckout:['violationOrderId'],User:['isActive'],AssistanceRequest:['operatorConfirmedAt','operatorActorId','operatorActorName','operatorNotes'],HallListing:['submittedAt','reviewedAt','reviewedBy','moderationNote'],HallPlan:['originalPriceToman']};
   for(const e of Prisma.dmmf.datamodel.enums)await db.exec(`CREATE TYPE "${e.name}" AS ENUM (${e.values.map(v=>`'${v.name}'`).join(',')})`);
   for(const model of Prisma.dmmf.datamodel.models.filter(m=>names.has(m.name))){
    const fields=model.fields.filter(f=>f.kind!=='object'&&!f.isList||f.kind!=='object'&&f.isList).filter(f=>!(added[model.name]||[]).includes(f.name));
@@ -36,11 +36,14 @@ test('real migration/Prisma/HTTP: signed operator actions, safe dispatch, user c
   await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202611230003_operator_superapp/migration.sql'),'utf8'));
   await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202611230004_onsite_cash_receipts/migration.sql'),'utf8'));
   await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202611240005_receipt_review_amount/migration.sql'),'utf8'));
+  await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202612050001_paid_vehicle_violations/migration.sql'),'utf8'));
+  await db.exec(await readFile(path.join(__dirname,'../prisma/migrations/202612050002_violation_prices/migration.sql'),'utf8'));
   await tcp.start();prisma=new PrismaClient({datasources:{db:{url:`postgresql://postgres:postgres@${tcp.getServerConn()}/postgres?schema=public&connection_limit=1&sslmode=disable`}},transactionOptions:{timeout:20000}});
   const passwordHash=await hashPassword('oldPassword123');
   const customer=await prisma.user.create({data:{role:'CUSTOMER',fullName:'مشتری آزمایشی',phone:'09121234567',passwordHash,nationalId:'1234567891',services:[]}});
   const driver=await prisma.user.create({data:{role:'DRIVER',verificationStatus:'APPROVED',fullName:'امدادگر آزمایشی',phone:'09121234568',passwordHash,nationalId:'9876543210',services:['REPAIR'],vehicleType:'نیسان'}});
   const job=await prisma.assistanceRequest.create({data:{customerId:customer.id,service:'REPAIR',vehicleName:'پژو ۲۰۷',vehiclePlate:'12 ب 345',originLat:35.7,originLng:51.4,priceToman:800000}});
+  const violation=await prisma.vehicleViolationOrder.create({data:{userId:customer.id,idempotencyKey:randomUUID(),variant:'SUMMARY',amountToman:39000,input:{mobile:customer.phone,nationalCode:customer.nationalId,plateNumber:'ایران 10 - 1234 ب 12'}}});
   await prisma.userLocation.create({data:{userId:customer.id,latitude:35.701234,longitude:51.401234,province:'تهران',recordedAt:new Date()}});
   await prisma.driverLocation.create({data:{driverId:driver.id,latitude:35.711234,longitude:51.411234,recordedAt:new Date(Date.now()-180000)}});
   const secret='operator-test-secret-012345678901234567890',seen=new Set(),disconnected=[];
@@ -56,6 +59,10 @@ test('real migration/Prisma/HTTP: signed operator actions, safe dispatch, user c
   const forged=headers('PATCH',`/api/v1/operator/users/${customer.id}/active`,{isActive:false,reason:'test'});
   assert.equal((await fetch(base+`/api/v1/operator/users/${customer.id}/active`,{method:'PATCH',headers:forged,body:JSON.stringify({isActive:true,reason:'test'})})).status,401);
   assert.equal((await call('/requests?status=PENDING')).data.items.length,1);
+  const allRequests=await call('/requests?status=ALL');assert.equal(allRequests.data.items.length,2);assert.ok(allRequests.data.items.some(item=>item.kind==='VEHICLE_VIOLATION'&&item.id===violation.id&&item.status==='AWAITING_PAYMENT'));
+  assert.equal((await call('/requests?q=1234')).data.items[0].kind,'VEHICLE_VIOLATION');
+  assert.equal((await call('/requests?status=AWAITING_PAYMENT')).data.items[0].kind,'VEHICLE_VIOLATION');
+  const violationDetails=await call(`/vehicle-violation-orders/${violation.id}`);assert.equal(violationDetails.status,200);assert.equal(violationDetails.data.status,'AWAITING_PAYMENT');assert.equal(violationDetails.data.amountToman,39000);assert.equal(JSON.stringify(violationDetails.data).includes(customer.nationalId),false);
   const confirmed=await call(`/requests/${job.id}/confirm`,'POST',{notes:'تماس گرفته شود'});assert.equal(confirmed.status,200);assert.match(confirmed.data.guidance,/تماس/);assert.equal(confirmed.data.request.driverId,null);assert.equal(confirmed.data.request.status,'PENDING');
   assert.equal((await call(`/requests/${job.id}/confirm`,'POST',{})).status,409);
   assert.equal((await call('/requests?status=PENDING')).data.items.length,0);assert.equal((await call('/requests?status=OPERATOR')).data.items.length,1);

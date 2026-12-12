@@ -28,6 +28,7 @@ const config = z.object({
   ZARINPAL_MERCHANT_ID: z.string().trim().default(''),
   PAYMENT_CALLBACK_URL: z.string().url().default('https://api.khodrochare.ir/api/v1/payments/zarinpal/callback'),
   CUSTOMER_APP_URL: z.string().url().default('https://app.khodrochare.ir'),
+  STORE_WEB_URL: z.string().url().default('https://khodrochare.ir'),
   DRIVER_APP_URL: z.string().url().default('https://safir.khodrochare.ir'),
   TOROB_CHROME_PATH:z.string().default(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':'/usr/bin/chromium'),
   TOROB_BROWSER_NO_SANDBOX:z.enum(['true','false']).default('false').transform(v=>v==='true'),
