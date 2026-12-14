@@ -40,7 +40,7 @@ function registerPaymentLinks({ app, root, prisma, config, limit }) {
   app.post(root + '/finance/payment-links', limit('operator-payment-link', 20, 3600), async (req, res) => {
     const input = inputSchema.parse(req.body);
     if (provider.mode !== 'live') throw new HttpError(503, 'درگاه پرداخت واقعی فعال نیست؛ لینک دریافت وجه ساخته نشد.');
-    const driver = await prisma.user.findFirst({ where: { id: input.driverId, role: 'DRIVER', isActive: true, deletedAt: null }, select: { id: true, fullName: true, phone: true } });
+    const driver = await prisma.user.findFirst({ where: { id: input.driverId, role: 'DRIVER', deletedAt: null }, select: { id: true, fullName: true, phone: true } });
     if (!driver || !/^09\d{9}$/.test(driver.phone)) throw new HttpError(400, 'امدادگر فعال با شماره همراه معتبر انتخاب کنید.');
     const id = randomUUID();
     const expiresAt = new Date(Date.now() + input.durationMinutes * 60000);
