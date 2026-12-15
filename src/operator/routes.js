@@ -45,7 +45,7 @@ function registerOperator({app,prisma,redis,config,io,limit,geocoder}){
  });
  app.get(root+'/vehicle-violation-orders/:id',async(req,res)=>{
   const order=await prisma.vehicleViolationOrder.findUnique({where:{id:id.parse(req.params.id)},include:{user:{select:{id:true,fullName:true,phone:true}},checkouts:{orderBy:{createdAt:'desc'},select:{id:true,status:true,mode:true,amountToman:true,refId:true,errorCode:true,createdAt:true,verifiedAt:true}}}});
-  if(!order)throw new HttpError(404,'Ø³ÙØ§Ø±Ø´ Ø§Ø³ØªØ¹Ù„Ø§Ù… Ù¾ÛŒØ¯Ø§ Ù†Ø´Ø¯.');
+  if(!order)throw new HttpError(404,'سفارش استعلام پیدا نشد.');
   const verified=order.checkouts.find(item=>item.status==='VERIFIED'&&item.mode==='live'&&item.amountToman===order.amountToman),latest=order.checkouts[0];
   const status=verified?({PENDING:'VIOLATION_PENDING',QUERYING:'VIOLATION_QUERYING',FAILED:'VIOLATION_FAILED',READY:'VIOLATION_READY'}[order.queryStatus]||'VIOLATION_PENDING'):latest&&['CREATING','PENDING'].includes(latest.status)?'GATEWAY_PENDING':'AWAITING_PAYMENT';
   res.json({id:order.id,kind:'VEHICLE_VIOLATION',customer:order.user,variant:order.variant,service:order.variant==='SUMMARY'||order.variant==='TOLLS'?'VEHICLE_VIOLATION_SUMMARY':order.variant==='DRIVING_SCORE'?'DRIVING_SCORE':'VEHICLE_VIOLATION_DETAIL',plateNumber:order.input?.plateNumber||null,licenseNumber:order.input?.licenseNumber||null,amountToman:order.amountToman,status,queryStatus:order.queryStatus,queryAttempts:order.attempts,errorCode:order.errorCode,createdAt:order.createdAt,updatedAt:order.updatedAt,payment:latest?{status:verified?'VERIFIED':latest.status,amountToman:order.amountToman,checkouts:order.checkouts}:null});
