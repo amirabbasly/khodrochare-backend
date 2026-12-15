@@ -8,7 +8,15 @@ function createGatewayPayments(prisma,config,provider=createZarinpal(config)){
     if(!await tx.gatewayCheckout.findFirst({where:{paymentId,id:{not:checkoutId},status:{in:['CREATING','PENDING']}}}))await tx.payment.updateMany({where:{id:paymentId,status:'GATEWAY_PENDING'},data:{status:'AWAITING_PAYMENT'}});
   }
   const payments=createPayments(prisma);
-  const present=checkout=>({id:checkout.id,status:checkout.status,mode:checkout.mode,amountToman:checkout.amountToman,purpose:checkout.purpose,...(checkout.purpose==='VIOLATION'?{violationOrderId:checkout.violationOrderId}:{}),...(checkout.purpose==='STORE'?{storeOrderId:checkout.storeOrderId}:{}),...(checkout.purpose==='RESERVATION'?{reservationRefundedToWallet:checkout.errorCode==='RESERVATION_REFUNDED'}:{}),refId:checkout.refId,verifiedAt:checkout.verifiedAt,url:checkout.status==='PENDING'&&provider.redirect(checkout.authority,checkout.mode)?require('./payment-entry-url').paymentEntryUrl(provider.redirect(checkout.authority,checkout.mode)):null});
+  const present=checkout=>({id:checkout.id,status:checkout.status,mode:checkout.mode,amountToman:checkout.amountToman,purpose:checkout.purpose,walletCredited:checkout.status==='WALLET_REFUNDED',...(checkout.purpose==='VIOLATION'?{violationOrderId:checkout.violationOrderId}:{}),...(checkout.purpose==='STORE'?{storeOrderId:checkout.storeOrderId}:{}),...(checkout.purpose==='RESERVATION'?{reservationRefundedToWallet:checkout.errorCode==='RESERVATION_REFUNDED'}:{}),refId:checkout.refId,verifiedAt:checkout.verifiedAt,url:checkout.status==='PENDING'&&provider.redirect(checkout.authority,checkout.mode)?require('./payment-entry-url').paymentEntryUrl(provider.redirect(checkout.authority,checkout.mode)):null});
+  async function creditToWallet(tx,checkout,errorCode){
+    if(checkout.mode!=='live')return tx.gatewayCheckout.update({where:{id:checkout.id},data:{status:'REFUND_REQUIRED',errorCode}});
+    if(!await tx.walletEntry.findUnique({where:{checkoutId:checkout.id}}))await tx.walletEntry.create({data:{userId:checkout.userId,checkoutId:checkout.id,amountToman:checkout.amountToman,mode:'live',kind:'SERVICE_REFUND'}});
+    if(checkout.violationOrderId)await tx.vehicleViolationOrder.updateMany({where:{id:checkout.violationOrderId,userId:checkout.userId},data:{queryStatus:'REFUNDED',errorCode}});
+    if(checkout.storeOrderId){await tx.$queryRaw`SELECT id FROM "StoreOrder" WHERE id=${checkout.storeOrderId} FOR UPDATE`;const order=await tx.storeOrder.findUnique({where:{id:checkout.storeOrderId}});if(order?.status==='PENDING_PAYMENT'){await require('./store/routes').releaseOrderStock(tx,order);await tx.storeOrder.update({where:{id:order.id},data:{status:'CANCELLED'}});}}
+    if(checkout.paymentId){const payment=await tx.payment.findUnique({where:{id:checkout.paymentId}});if(payment){await lockRequest(tx,payment.requestId);await tx.payment.updateMany({where:{id:payment.id,status:{in:['GATEWAY_PENDING','AWAITING_PAYMENT']}},data:{status:errorCode==='SETTLEMENT_FAILED_WALLET_CREDITED'?'AWAITING_PAYMENT':'REFUND_REQUIRED',method:'GATEWAY',verifiedAt:new Date()}});}}
+    return tx.gatewayCheckout.update({where:{id:checkout.id},data:{status:'WALLET_REFUNDED',errorCode,verifiedAt:checkout.verifiedAt||new Date()}});
+  }
   async function expireStoreReservations(){
     const stale=await prisma.storeOrder.findMany({where:{status:'PENDING_PAYMENT',reserveUntil:{lte:new Date()}},select:{id:true},take:100});
     for(const row of stale)await prisma.$transaction(async tx=>{await tx.$queryRaw`SELECT id FROM "StoreOrder" WHERE id=${row.id} FOR UPDATE`;const order=await tx.storeOrder.findUnique({where:{id:row.id}});if(!order||order.status!=='PENDING_PAYMENT'||order.reserveUntil>new Date())return;const checkout=await tx.gatewayCheckout.findFirst({where:{storeOrderId:order.id,status:{in:['CREATING','PENDING']}},orderBy:{createdAt:'desc'}});if(checkout&&checkout.createdAt>new Date(Date.now()-24*3600000))return;if(checkout)await tx.gatewayCheckout.updateMany({where:{id:checkout.id,status:{in:['CREATING','PENDING']}},data:{status:'FAILED',errorCode:'STORE_PAYMENT_TIMEOUT'}});await require('./store/routes').releaseOrderStock(tx,order);await tx.storeOrder.update({where:{id:order.id},data:{status:'CANCELLED'}});});
@@ -79,13 +87,13 @@ function createGatewayPayments(prisma,config,provider=createZarinpal(config)){
   async function verify(id,authority,status){
     const checkout=await prisma.gatewayCheckout.findUnique({where:{id}});
     if(!checkout||!checkout.authority||checkout.authority!==authority)throw new HttpError(404,'Payment attempt not found');
-    if(checkout.status==='VERIFIED')return checkout;
+    if(checkout.status==='VERIFIED'||checkout.status==='WALLET_REFUNDED')return checkout;
     if(status!=='OK'){
       return prisma.$transaction(async tx=>{
         if(checkout.paymentId){const payment=await tx.payment.findUnique({where:{id:checkout.paymentId}});await lockRequest(tx,payment.requestId);}
         if(checkout.storeOrderId)await tx.$queryRaw`SELECT id FROM "StoreOrder" WHERE id=${checkout.storeOrderId} FOR UPDATE`;
         await tx.$queryRaw`SELECT id FROM "GatewayCheckout" WHERE id=${id} FOR UPDATE`;
-        const current=await tx.gatewayCheckout.findUnique({where:{id}});if(current.status==='VERIFIED')return current;
+        const current=await tx.gatewayCheckout.findUnique({where:{id}});if(current.status==='VERIFIED'||current.status==='WALLET_REFUNDED')return current;
         const cancelled=await tx.gatewayCheckout.update({where:{id},data:{status:'CANCELLED'}});
         if(checkout.storeOrderId){const order=await tx.storeOrder.findUnique({where:{id:checkout.storeOrderId}});if(order?.status==='PENDING_PAYMENT'){await require('./store/routes').releaseOrderStock(tx,order);await tx.storeOrder.update({where:{id:order.id},data:{status:'CANCELLED'}});}}
         if(checkout.paymentId)await releasePending(tx,checkout.paymentId,checkout.id);
@@ -94,8 +102,9 @@ function createGatewayPayments(prisma,config,provider=createZarinpal(config)){
     }
     if(checkout.merchantHash!==hash(provider.merchant(checkout.mode)))throw new HttpError(409,'Payment credentials changed');
     const result=await provider.verify(checkout);
-    return prisma.$transaction(async tx=>{
-      if(checkout.reservationId){const reservation=await tx.requestReservation.findUnique({where:{id:checkout.reservationId},include:{request:true}});await tx.$queryRaw`SELECT id FROM "User" WHERE id=${reservation.request.customerId} FOR UPDATE`;await lockRequest(tx,reservation.requestId);}
+    try{return await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id=${checkout.userId} FOR UPDATE`;
+      if(checkout.reservationId){const reservation=await tx.requestReservation.findUnique({where:{id:checkout.reservationId},include:{request:true}});await lockRequest(tx,reservation.requestId);}
       if(checkout.storeOrderId)await tx.$queryRaw`SELECT id FROM "StoreOrder" WHERE id=${checkout.storeOrderId} FOR UPDATE`;
       const payment=checkout.paymentId?await tx.payment.findUnique({where:{id:checkout.paymentId}}):null;
       if(payment)await lockRequest(tx,payment.requestId);
@@ -104,14 +113,18 @@ function createGatewayPayments(prisma,config,provider=createZarinpal(config)){
       const updated=await tx.gatewayCheckout.update({where:{id},data:{status:'VERIFIED',refId:result.refId,verifiedAt:new Date(),errorCode:null}});
       if(checkout.purpose==='OPERATOR_LINK'){
         const link=await tx.operatorPaymentLink.findUnique({where:{id:checkout.operatorPaymentLinkId}});
-        if(!link||link.driverId!==checkout.userId||link.amountToman!==checkout.amountToman)return tx.gatewayCheckout.update({where:{id},data:{status:'REFUND_REQUIRED',errorCode:'OPERATOR_LINK_REVIEW_REQUIRED'}});
+        if(!link||link.driverId!==checkout.userId||link.amountToman!==checkout.amountToman)return creditToWallet(tx,checkout,'OPERATOR_LINK_SETTLEMENT_FAILED');
         await tx.operatorPaymentLink.update({where:{id:link.id},data:{status:'PAID',paidAt:new Date()}});
         return updated;
       }
-      if(checkout.purpose==='VIOLATION')return updated;
+      if(checkout.purpose==='VIOLATION'){
+        const order=await tx.vehicleViolationOrder.findUnique({where:{id:checkout.violationOrderId}});
+        if(!order||order.userId!==checkout.userId||order.amountToman!==checkout.amountToman)return creditToWallet(tx,checkout,'VIOLATION_ORDER_SETTLEMENT_FAILED');
+        return updated;
+      }
       if(checkout.purpose==='STORE'){
         const order=await tx.storeOrder.findUnique({where:{id:checkout.storeOrderId}});
-        if(!order||order.userId!==checkout.userId||order.totalToman!==checkout.amountToman||order.status!=='PENDING_PAYMENT')return tx.gatewayCheckout.update({where:{id,status:'VERIFIED'},data:{status:'REFUND_REQUIRED',errorCode:'STORE_ORDER_REVIEW_REQUIRED'}});
+        if(!order||order.userId!==checkout.userId||order.totalToman!==checkout.amountToman||order.status!=='PENDING_PAYMENT')return creditToWallet(tx,checkout,'STORE_ORDER_SETTLEMENT_FAILED');
         await tx.storeOrder.update({where:{id:order.id},data:{status:checkout.mode==='live'?'PAID':'TEST_PAID',paymentMode:checkout.mode,paidAt:new Date()}});
         return updated;
       }
@@ -119,7 +132,7 @@ function createGatewayPayments(prisma,config,provider=createZarinpal(config)){
       else if(checkout.purpose==='WALLET')await tx.walletEntry.create({data:{userId:checkout.userId,checkoutId:id,amountToman:checkout.amountToman,mode:checkout.mode}});
       else{
         const latest=await tx.payment.findUnique({where:{id:payment.id}});
-        if(latest.status==='VERIFIED'&&checkout.mode==='live')return tx.gatewayCheckout.update({where:{id},data:{status:'DUPLICATE_PAYMENT',errorCode:'REFUND_REVIEW_REQUIRED'}});
+        if(latest.status==='VERIFIED'&&checkout.mode==='live')return creditToWallet(tx,checkout,'DUPLICATE_PAYMENT_CREDITED');
         const request=await tx.assistanceRequest.findUnique({where:{id:payment.requestId}});
         const status=request.status==='CANCELLED'||isRequestExpired(request)?'REFUND_REQUIRED':checkout.mode==='sandbox'?'SANDBOX_VERIFIED':'VERIFIED';
         const livePending=checkout.mode==='sandbox'&&await tx.gatewayCheckout.findFirst({where:{paymentId:payment.id,mode:'live',status:{in:['CREATING','PENDING']}}});
@@ -127,10 +140,26 @@ function createGatewayPayments(prisma,config,provider=createZarinpal(config)){
         await settleEarning(tx,payment.requestId);
         if (status === 'VERIFIED' && require('./reservations').needsFinalQuote(request) && request.operationsStartedAt && !request.driverCommissionConfirmedAt) await tx.assistanceRequest.update({where:{id:request.id},data:{driverCommissionConfirmedAt:new Date()}});
         await tx.outbox.create({data:{requestId:payment.requestId}});
-        if(status==='REFUND_REQUIRED')return tx.gatewayCheckout.update({where:{id},data:{status:'REFUND_REQUIRED',errorCode:'REFUND_REVIEW_REQUIRED'}});
+        if(status==='REFUND_REQUIRED')return creditToWallet(tx,checkout,'REQUEST_SETTLEMENT_FAILED');
       }
       return updated;
-    });
+    });}catch(error){
+      if(checkout.mode==='live'){
+        try{return await prisma.$transaction(async tx=>{
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id=${checkout.userId} FOR UPDATE`;
+          if(checkout.reservationId){const reservation=await tx.requestReservation.findUnique({where:{id:checkout.reservationId},include:{request:true}});if(reservation)await lockRequest(tx,reservation.requestId);}
+          if(checkout.storeOrderId)await tx.$queryRaw`SELECT id FROM "StoreOrder" WHERE id=${checkout.storeOrderId} FOR UPDATE`;
+          if(checkout.violationOrderId)await tx.$queryRaw`SELECT id FROM "VehicleViolationOrder" WHERE id=${checkout.violationOrderId} FOR UPDATE`;
+          if(checkout.paymentId){const payment=await tx.payment.findUnique({where:{id:checkout.paymentId}});if(payment)await lockRequest(tx,payment.requestId);}
+          await tx.$queryRaw`SELECT id FROM "GatewayCheckout" WHERE id=${id} FOR UPDATE`;
+          const current=await tx.gatewayCheckout.findUnique({where:{id}});
+          if(current.status==='VERIFIED'||current.status==='WALLET_REFUNDED')return current;
+          if(current.status!=='PENDING')return current;
+          return creditToWallet(tx,current,'SETTLEMENT_FAILED_WALLET_CREDITED');
+        });}catch{}
+      }
+      throw error;
+    }
   }
   async function wallet(userId){
     return prisma.$transaction(async tx=>{
@@ -141,7 +170,7 @@ function createGatewayPayments(prisma,config,provider=createZarinpal(config)){
         tx.walletDebit.findMany({where:{userId},orderBy:{createdAt:'desc'},take:50}),
         tx.driverEarning.findMany({where:{driverId:userId,payment:{method:{not:'CASH'}}},orderBy:{createdAt:'desc'},take:50,select:{id:true,amountToman:true,createdAt:true}}),
       ]);
-      const history=[...entries.map(entry=>({...entry,kind:['CASH_SETTLEMENT','RESERVATION_REFUND','WITHDRAWAL','WITHDRAWAL_REFUND'].includes(entry.kind)?entry.kind:entry.amountToman<0?'CASH_COMMISSION':'TOPUP'})),...debits.map(entry=>({...entry,mode:'live',amountToman:-entry.amountToman,kind:entry.goldFundingId?'GOLD_FUNDING':entry.hallOrderId?'HALL_PAYMENT':'REQUEST_PAYMENT'})),...income.map(entry=>({...entry,mode:'live',kind:'SERVICE_EARNING'}))].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)).slice(0,50);
+      const history=[...entries.map(entry=>({...entry,kind:['CASH_SETTLEMENT','RESERVATION_REFUND','WITHDRAWAL','WITHDRAWAL_REFUND','SERVICE_REFUND'].includes(entry.kind)?entry.kind:entry.amountToman<0?'CASH_COMMISSION':'TOPUP'})),...debits.map(entry=>({...entry,mode:'live',amountToman:-entry.amountToman,kind:entry.goldFundingId?'GOLD_FUNDING':entry.hallOrderId?'HALL_PAYMENT':entry.storeOrderId?'STORE_PAYMENT':entry.violationOrderId?'VIOLATION_PAYMENT':entry.reservationId?'RESERVATION_PAYMENT':'REQUEST_PAYMENT'})),...income.map(entry=>({...entry,mode:'live',kind:'SERVICE_EARNING'}))].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)).slice(0,50);
       const analytics=await require('./wallet-analytics').walletAnalytics(tx,userId);
       return {minimumGatewayAmountToman:require('./gateway-limits').gatewayMinimum(config),analytics,balanceToman:summary.balanceToman,summary,sandboxBalanceToman:groups.find(g=>g.mode==='sandbox')?._sum.amountToman||0,mode:provider.mode,entries:history};
     },{isolationLevel:'RepeatableRead'});

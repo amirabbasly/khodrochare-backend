@@ -42,6 +42,26 @@ function registerReservations({app,prisma,auth,role,limit,gatewayService,config}
   const {idempotencyKey}=require('zod').z.object({idempotencyKey:require('zod').z.string().uuid()}).strict().parse(req.body);
   res.status(201).json(await gatewayService.start(req.user,{reservationRequestId:req.params.id,idempotencyKey}));
  });
+ app.post('/api/v1/requests/:id/reservation/wallet',auth,role('CUSTOMER'),limit('reservation-wallet-pay',30,60),async(req,res)=>{
+  require('zod').z.object({confirmed:require('zod').z.literal(true)}).strict().parse(req.body);
+  const requestId=require('zod').z.string().uuid().parse(req.params.id);
+  const result=await prisma.$transaction(async tx=>{
+   const initial=await tx.assistanceRequest.findUnique({where:{id:requestId}});if(!initial||initial.customerId!==req.user.id)throw new HttpError(404,'درخواست پیدا نشد.');
+   await tx.$queryRaw`SELECT id FROM "User" WHERE id=${req.user.id} FOR UPDATE`;
+   await lockRequest(tx,requestId);
+   const request=await tx.assistanceRequest.findUnique({where:{id:requestId}}),reservation=await tx.requestReservation.findUnique({where:{requestId}});
+   if(!reservation)throw new HttpError(404,'رزرو این درخواست پیدا نشد.');
+   const existing=await tx.walletDebit.findUnique({where:{reservationId:reservation.id}});if(existing)return {paid:true,requestStatus:request.status};
+   if(reservation.status!=='AWAITING'||request.status!=='AWAITING_RESERVATION'||require('./request-expiry').isRequestExpired(request))throw new HttpError(409,'مهلت پرداخت رزرو پایان یافته یا درخواست قبلاً تعیین تکلیف شده است.');
+   if(await tx.gatewayCheckout.findFirst({where:{reservationId:reservation.id,status:{in:['CREATING','PENDING','VERIFIED']}}}))throw new HttpError(409,'برای این رزرو پرداخت درگاه در حال انجام یا تأییدشده است.');
+   await require('./wallet-spending').spendWallet(tx,req.user.id,{reservationId:reservation.id,amountToman:reservation.amountToman});
+   await tx.requestReservation.update({where:{id:reservation.id},data:{status:'HELD',mode:'live',verifiedAt:new Date()}});
+   const updated=await tx.assistanceRequest.update({where:{id:requestId},data:{status:'PENDING'}});
+   await tx.outbox.create({data:{requestId}});
+   return {paid:true,requestStatus:updated.status};
+  });
+  res.set('Cache-Control','no-store').json(result);
+ });
  app.post('/api/v1/requests/:id/no-agreement',auth,async(req,res)=>{
   await cancelForNoAgreement(prisma,req.params.id,req.user);res.json({cancelled:true});
  });

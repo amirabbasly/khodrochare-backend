@@ -26,12 +26,12 @@ function registerVerificationDocuments({app,prisma,services,auth,role}){
  });
  app.post('/api/v1/me/verification-documents',auth,role('DRIVER'),async(req,res)=>{
   const input=z.object({kind:z.enum(kinds),document:d.documentRef,vehicleEvidenceType:z.enum(vehicleEvidenceTypes).optional()}).strict().refine(value=>value.kind==='VEHICLE_OWNERSHIP'?!!value.vehicleEvidenceType:value.vehicleEvidenceType===undefined,'نوع مدرک خودرو را مشخص کنید.').parse(req.body);
-  await prisma.$transaction(async tx=>{
+  const updated=await prisma.$transaction(async tx=>{
    await tx.$queryRaw`SELECT id FROM "User" WHERE id=${req.user.id} FOR UPDATE`;
    const user=await tx.user.findUnique({where:{id:req.user.id}});
    await attachVerificationDocument(tx,services,user.id,input.kind,input.document,input.vehicleEvidenceType);
-   await tx.user.update({where:{id:user.id},data:{...(['NATIONAL_ID','BIRTH_CERTIFICATE'].includes(input.kind)?{identityDocumentId:input.document.id}:{}),...(input.kind==='DRIVING_LICENSE'?{noDrivingLicense:false}:{}),verificationStatus:user.verificationStatus==='NEEDS_CORRECTION'?'NEEDS_CORRECTION':'PENDING',verificationVersion:{increment:1},verificationNoticeSeenAt:null}});
-  });res.status(204).end();
+   return tx.user.update({where:{id:user.id},data:{...(['NATIONAL_ID','BIRTH_CERTIFICATE'].includes(input.kind)?{identityDocumentId:input.document.id}:{}),...(input.kind==='DRIVING_LICENSE'?{noDrivingLicense:false}:{}),verificationStatus:user.verificationStatus==='NEEDS_CORRECTION'?'NEEDS_CORRECTION':'PENDING',verificationVersion:{increment:1},verificationNoticeSeenAt:null},include:{documents:{select:documentSelect}}});
+  });res.json(services.safeUser(updated));
  });
  app.post('/api/v1/me/verification-documents/submit',auth,role('DRIVER'),async(req,res)=>{
   z.object({}).strict().parse(req.body);

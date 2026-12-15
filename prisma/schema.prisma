@@ -210,6 +210,7 @@ model RequestReservation {
   createdAt DateTime @default(now())
   checkouts GatewayCheckout[]
   refund WalletEntry?
+  walletDebit WalletDebit?
 }
 model AssistanceRequest {
   resolutionOutcome String?
@@ -396,6 +397,7 @@ model StoreOrder {
   shippedAt DateTime?
   deliveredAt DateTime?
   checkouts GatewayCheckout[]
+  walletDebit WalletDebit?
   @@unique([userId,idempotencyKey])
   @@index([userId,createdAt])
   @@index([status,createdAt])
@@ -416,6 +418,7 @@ model VehicleViolationOrder {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   checkouts GatewayCheckout[]
+  walletDebit WalletDebit?
   @@unique([userId,idempotencyKey])
   @@index([userId,createdAt])
 }
@@ -445,6 +448,10 @@ model WalletBankCard {
   updatedAt DateTime @default(now()) @updatedAt
 }
 model WalletEntry {
+  debitRefundId String? @unique
+  debitRefund WalletDebit? @relation(fields:[debitRefundId],references:[id])
+  hallOrderRefundId String? @unique
+  hallOrderRefund HallOrder? @relation(fields:[hallOrderRefundId],references:[id])
   reservationRefundId String? @unique
   reservationRefund RequestReservation? @relation(fields:[reservationRefundId],references:[id])
   kind String @default("TOPUP")
@@ -475,6 +482,13 @@ model WalletDebit {
   payment Payment? @relation(fields:[paymentId],references:[id])
   hallOrderId String? @unique
   hallOrder HallOrder? @relation(fields:[hallOrderId],references:[id])
+  storeOrderId String? @unique
+  storeOrder StoreOrder? @relation(fields:[storeOrderId],references:[id])
+  violationOrderId String? @unique
+  violationOrder VehicleViolationOrder? @relation(fields:[violationOrderId],references:[id])
+  reservationId String? @unique
+  reservation RequestReservation? @relation(fields:[reservationId],references:[id])
+  refund WalletEntry?
   amountToman Int
   createdAt DateTime @default(now())
   @@index([userId,createdAt])
@@ -1078,6 +1092,7 @@ model HallOrder {
   verifiedAt DateTime?
   activatedAt DateTime?
   walletDebit WalletDebit?
+  walletRefund WalletEntry?
   @@unique([userId, idempotencyKey])
   @@index([listingId, status])
   @@index([createdAt])

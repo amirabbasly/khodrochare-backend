@@ -86,7 +86,7 @@ function createHall(prisma,config,provider=createZarinpal(config)){
     const rows=await prisma.hallListing.findMany({where:{status:'PUBLISHED',ownerId:{not:userId},makeKey:normalize(data.make),modelKey:normalize(data.model),trimKey:normalize(data.trim),year:data.year,mileage:{gte:Math.floor(Math.max(0,data.mileage-Math.max(20000,data.mileage*.25))),lte:Math.round(data.mileage+Math.max(20000,data.mileage*.25))},bodyCondition:data.bodyCondition,technicalCondition:data.technicalCondition,priceToman:{not:null},publishedAt:{gte:new Date(Date.now()-30*86400000)}},orderBy:{publishedAt:'desc'},take:200,select:{ownerId:true,priceToman:true,publishedAt:true}});
     const result=analyzePrices(rows);return{...result,isEstimate:result.sampleCount<5,criteria:'برند، مدل، تیپ، سال و وضعیت یکسان؛ اختلاف کارکرد حداکثر ۲۵٪ یا ۲۰ هزار کیلومتر',suggested:result.median?Math.round(result.median*.98/100000)*100000:null};
   }
-  const orderDto=o=>({id:o.id,listingId:o.listingId,status:o.status,mode:o.mode,amountToman:o.amountToman,refId:o.refId,planName:o.snapshot.name,paymentMethod:o.refId?.startsWith('WALLET-')?'WALLET':'GATEWAY',errorCode:o.errorCode,url:o.status==='PENDING'&&provider.redirect(o.authority,o.mode)?require('../payment-entry-url').paymentEntryUrl(provider.redirect(o.authority,o.mode)):null});
+  const orderDto=o=>({id:o.id,listingId:o.listingId,status:o.status,mode:o.mode,amountToman:o.amountToman,refId:o.refId,planName:o.snapshot.name,paymentMethod:o.refId?.startsWith('WALLET-')?'WALLET':'GATEWAY',walletCredited:o.status==='WALLET_REFUNDED',errorCode:o.errorCode,url:o.status==='PENDING'&&provider.redirect(o.authority,o.mode)?require('../payment-entry-url').paymentEntryUrl(provider.redirect(o.authority,o.mode)):null});
   async function checkout(user,id,input){
     await ready();const usingWallet=input.method==='WALLET',codes=[...new Set(input.planCodes||[input.planCode])].sort(),planCode=codes.join('+');
     const order=await prisma.$transaction(async tx=>{
@@ -117,7 +117,7 @@ function createHall(prisma,config,provider=createZarinpal(config)){
       if(bought.some(o=>orderPlans(o).some(p=>codes.includes(p.code)&&(!o.activatedAt||new Date(o.activatedAt.getTime()+p.durationHours*3600000)>new Date()))))throw new HttpError(409,'این خدمت خریداری شده یا هنوز فعال است.');
       const created=await tx.hallOrder.create({data:{userId:user.id,listingId:id,listingVersion:row.version,action,planCode:plan.code,snapshot:JSON.parse(JSON.stringify(plan)),amountToman:plan.priceToman,mode:usingWallet?'live':provider.mode,idempotencyKey:input.idempotencyKey,...(usingWallet?{refId:'WALLET-'+input.idempotencyKey}:{})}});
       if(codes.includes('FEATURED'))await require('./featured-slots').reserveFeatured(tx,id,created.id,usingWallet?360:10);
-      if(usingWallet){await require('../wallet-spending').spendWallet(tx,user.id,{hallOrderId:created.id,amountToman:created.amountToman});return activate(tx,created,row);}
+      if(usingWallet){await require('../wallet-spending').spendWallet(tx,user.id,{hallOrderId:created.id,amountToman:created.amountToman});const activated=await activate(tx,created,row);return activated.status==='REVIEW_REQUIRED'?refundHallOrder(tx,activated,'HALL_ACTIVATION_FAILED'):activated;}
       return created;
     });
     if(usingWallet)return orderDto(order);
@@ -129,6 +129,14 @@ function createHall(prisma,config,provider=createZarinpal(config)){
       const response=await provider.request({amountToman:order.amountToman,callbackUrl:callback.href,description:'تالار خودرو چاره: '+order.snapshot.name,mobile:user.phone});
       return orderDto(await prisma.hallOrder.update({where:{id:order.id},data:{status:'PENDING',authority:response.authority,errorCode:null}}));
     }catch(error){if(codes.includes('FEATURED'))await prisma.featuredSlot.updateMany({where:{orderId:order.id},data:{reservedUntil:new Date()}});await prisma.hallOrder.updateMany({where:{id:order.id,status:'CREATING'},data:{status:'FAILED',errorCode:'GATEWAY_REQUEST_FAILED'}});throw error;}
+  }
+  async function refundHallOrder(tx,order,errorCode){
+    if(order.mode!=='live')return tx.hallOrder.update({where:{id:order.id},data:{status:'REVIEW_REQUIRED',errorCode}});
+    const debit=await tx.walletDebit.findUnique({where:{hallOrderId:order.id}});
+    if(debit){if(!await tx.walletEntry.findUnique({where:{debitRefundId:debit.id}}))await tx.walletEntry.create({data:{userId:order.userId,debitRefundId:debit.id,amountToman:debit.amountToman,mode:'live',kind:'SERVICE_REFUND'}});}
+    else if(!await tx.walletEntry.findUnique({where:{hallOrderRefundId:order.id}}))await tx.walletEntry.create({data:{userId:order.userId,hallOrderRefundId:order.id,amountToman:order.amountToman,mode:'live',kind:'SERVICE_REFUND'}});
+    await tx.featuredSlot.updateMany({where:{orderId:order.id},data:{reservedUntil:new Date()}});
+    return tx.hallOrder.update({where:{id:order.id},data:{status:'WALLET_REFUNDED',errorCode,verifiedAt:order.verifiedAt||new Date()}});
   }
   async function activate(tx,order,row){
     const selected=orderPlans(order).map(p=>p.code==='FEATURED'?{...p,durationHours:6}:p),boostField=boostFields[order.planCode];
@@ -159,17 +167,29 @@ function createHall(prisma,config,provider=createZarinpal(config)){
     const order=await prisma.hallOrder.findUnique({where:{id}});
     if(!order||!order.authority||order.authority!==authority)throw new HttpError(404,'پرداخت پیدا نشد.');
     if(provider.mode==='live'&&order.mode==='sandbox')throw new HttpError(409,'این پرداخت آزمایشی است؛ یک پرداخت واقعی تازه ایجاد کنید.');
-    if(['VERIFIED','REVIEW_REQUIRED'].includes(order.status))return order;
+    if(['VERIFIED','REVIEW_REQUIRED','WALLET_REFUNDED'].includes(order.status))return order;
     // Cancellations are user decisions, not proof of a successful payment.
-    if(status!=='OK')return prisma.$transaction(async tx=>{await lock(tx,order.listingId);const current=await tx.hallOrder.findUnique({where:{id}});if(['VERIFIED','REVIEW_REQUIRED'].includes(current.status))return current;if(orderPlans(current).some(p=>p.code==='FEATURED'))await tx.featuredSlot.updateMany({where:{orderId:id},data:{reservedUntil:new Date()}});return tx.hallOrder.update({where:{id},data:{status:'CANCELLED'}});});
+    if(status!=='OK')return prisma.$transaction(async tx=>{await lock(tx,order.listingId);const current=await tx.hallOrder.findUnique({where:{id}});if(['VERIFIED','REVIEW_REQUIRED','WALLET_REFUNDED'].includes(current.status))return current;if(orderPlans(current).some(p=>p.code==='FEATURED'))await tx.featuredSlot.updateMany({where:{orderId:id},data:{reservedUntil:new Date()}});return tx.hallOrder.update({where:{id},data:{status:'CANCELLED'}});});
     const result=await provider.verify(order);
-    return prisma.$transaction(async tx=>{
+    try{return await prisma.$transaction(async tx=>{
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id=${order.userId} FOR UPDATE`;
       await lock(tx,order.listingId);const current=await tx.hallOrder.findUnique({where:{id}});
       if(['VERIFIED','REVIEW_REQUIRED'].includes(current.status))return current;
       const row=await tx.hallListing.findUnique({where:{id:order.listingId}});
       const paid=await tx.hallOrder.update({where:{id},data:{refId:result.refId}});
-      return activate(tx,paid,row);
-    });
+      const activated=await activate(tx,paid,row);
+      return activated.status==='REVIEW_REQUIRED'?refundHallOrder(tx,activated,'HALL_ACTIVATION_FAILED'):activated;
+    });}catch(error){
+      if(order.mode==='live')try{return await prisma.$transaction(async tx=>{
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id=${order.userId} FOR UPDATE`;
+        await lock(tx,order.listingId);
+        const current=await tx.hallOrder.findUnique({where:{id}});
+        if(['VERIFIED','WALLET_REFUNDED'].includes(current.status))return current;
+        if(current.status!=='PENDING'&&current.status!=='REVIEW_REQUIRED')throw error;
+        return refundHallOrder(tx,current,'HALL_SETTLEMENT_FAILED_WALLET_CREDITED');
+      });}catch{}
+      throw error;
+    }
   }
   return{ready,owned,editable,photosChanged,remove,save,estimate,freePublish,checkout,verify,orderDto,listingDto:present};
 }

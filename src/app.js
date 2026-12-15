@@ -89,12 +89,14 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
   });
   // Private image storage: never expose uploads as a static directory.
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0 } });
-  app.post('/api/v1/documents', limit('upload', 10, 3600), upload.single('file'), async (req, res) => {
+  // Each driver may send two required images and one optional image; tolerate shared mobile/NAT IPs.
+  app.post('/api/v1/documents', limit('upload', 30, 3600), upload.single('file'), async (req, res) => {
     const buffer = req.file?.buffer;
     let mimeType;
     if (buffer?.subarray(0, 3).equals(Buffer.from([255, 216, 255]))) mimeType = 'image/jpeg';
     if (buffer?.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) mimeType = 'image/png';
-    if (!mimeType) throw new d.HttpError(400, 'Upload a JPEG or PNG image (maximum 5 MB)');
+    if (!buffer) throw new d.HttpError(400, 'تصویر مدرک دریافت نشد؛ فایل را دوباره انتخاب کنید.');
+    if (!mimeType) throw new d.HttpError(400, 'تصویر مدرک باید JPG یا PNG باشد.');
     const storageKey = randomUUID();
     const token = randomBytes(32).toString('hex');
     await fs.mkdir(config.UPLOAD_DIR, { recursive: true });
@@ -316,7 +318,13 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
     if(err.code==='P2002'&&req.path.includes('/receipts'))return res.status(409).json({error:'تصویر رسید یا شماره پیگیری بانکی قبلاً ثبت شده است.'});
     if(err.code==='P2002'&&req.path.includes('/withdrawals'))return res.status(409).json({error:'شماره پیگیری بانکی قبلاً برای یک برداشت ثبت شده است.'});
     if (err.code === 'P2002') return res.status(409).json({ error: req.path.includes('payment') || req.path.includes('wallet') ? 'Payment attempt already exists' : 'Phone or national ID already registered for this role' });
-    if (err instanceof multer.MulterError) return res.status(400).json({ error: err.message });
+    if (req.path === '/api/v1/documents' && err.status === 429) return res.status(429).json({ error: 'سقف ساعتی بارگذاری مدارک از این اینترنت پر شده است؛ حدود یک ساعت بعد دوباره تلاش کنید.' });
+    if (err instanceof multer.MulterError) {
+      const message = err.code === 'LIMIT_FILE_SIZE' ? 'حجم تصویر از حد مجاز بیشتر است؛ تصویر را کم‌حجم‌تر انتخاب کنید.'
+        : err.code === 'LIMIT_UNEXPECTED_FILE' ? 'فقط یک تصویر مدرک را در هر بار بارگذاری انتخاب کنید.'
+        : 'بارگذاری تصویر کامل نشد؛ فایل را دوباره انتخاب کنید.';
+      return res.status(400).json({ error: message });
+    }
     const status = err.status >= 400 && err.status < 500 ? err.status : err.status === 503 ? 503 : err instanceof d.HttpError && err.status === 502 ? 502 : 500;
     if (status === 500) console.error({ error: err.message, code: err.code });
     res.status(status).json({ error: status === 500 ? 'Internal server error' : err.message });
