@@ -62,12 +62,12 @@ function registerReservations({app,prisma,auth,role,limit,gatewayService,config}
   });
   res.set('Cache-Control','no-store').json(result);
  });
- app.post('/api/v1/requests/:id/no-agreement',auth,async(req,res)=>{
+ app.post('/api/v1/requests/:id/no-agreement',auth,role('CUSTOMER'),async(req,res)=>{
   await cancelForNoAgreement(prisma,req.params.id,req.user);res.json({cancelled:true});
  });
 }
 async function cancelForNoAgreement(prisma,id,user){return prisma.$transaction(async tx=>{
- const initial=await tx.assistanceRequest.findUnique({where:{id}});if(!initial||![initial.customerId,initial.driverId].includes(user.id)&&!['admin','operator'].includes(user.role))throw new HttpError(404,'درخواست پیدا نشد.');
+ const initial=await tx.assistanceRequest.findUnique({where:{id}});if(!initial||initial.customerId!==user.id&&!['admin','operator'].includes(user.role))throw new HttpError(404,'درخواست پیدا نشد.');
  await tx.$queryRaw`SELECT id FROM "User" WHERE id=${initial.customerId} FOR UPDATE`;await lockRequest(tx,id);
  const request=await tx.assistanceRequest.findUnique({where:{id}});if(request.status==='CANCELLED')return;
  if(!['AWAITING_RESERVATION','PENDING','ACCEPTED','ARRIVED'].includes(request.status)||request.operationsStartedAt)throw new HttpError(409,'بعد از شروع کار، لغو و بازپرداخت نیازمند بررسی پشتیبانی است.');
