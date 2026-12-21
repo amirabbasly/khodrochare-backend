@@ -13,6 +13,7 @@ const { createGeocoder } = require('./geocoding');
 const { createPayments, lockRequest, settleEarning } = require('./payments');
 const { pendingRequestCutoff, isPendingRequestExpired } = require('./request-expiry');
 const { requiresCompleteProfile } = require('./customer-profile');
+const { originAllowed } = require('./origin-policy');
 
 function createApp({ prisma, redis, config, io, services: s, otpSms }) {
   const app = express();
@@ -23,6 +24,11 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
   app.disable('x-powered-by');
   app.set('trust proxy', config.TRUST_PROXY);
   app.use(helmet());
+  app.use((req,res,next)=>{
+    const origin=req.get('Origin');
+    if(!originAllowed(origin,req.path,config.origins))return res.status(403).json({error:'Origin is not allowed'});
+    next();
+  });
   app.use(cors({ origin: config.origins, credentials: true, exposedHeaders: ['X-Session-Expires-At'] }));
   app.use('/api/v1/operator/showrooms',express.json({limit:'12mb'}));
   app.use(express.json({ limit: '256kb', verify: (req,_res,buffer) => { req.bodyBytes=buffer.length; } }));
@@ -61,7 +67,8 @@ function createApp({ prisma, redis, config, io, services: s, otpSms }) {
   app.get('/health/live', (req, res) => res.json({ status: 'ok' }));
   const gatewayService=require('./gateway-payments').createGatewayPayments(prisma,config);
   require('./push-notifications').registerPush({app,prisma,config,auth,limit});
-  require('./gateway-routes').registerGateway({app,prisma,config,auth,role,limit,gatewayService});
+  const guestVehicleViolations=require('./guest-vehicle-violations').registerGuestVehicleViolations({app,auth,role,limit,config,redis,prisma});
+  require('./gateway-routes').registerGateway({app,prisma,config,auth,role,limit,gatewayService,guestVehicleViolations});
   require('./unfinished-requests').registerUnfinished({app,prisma,auth,config});
   require('./reservations').registerReservations({app,prisma,auth,role,limit,gatewayService,config});
   require('./paid-vehicle-violations').registerPaidVehicleViolations({app,auth,role,limit,config,redis,prisma,gatewayService});

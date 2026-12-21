@@ -33,6 +33,7 @@ enum RequestStatus {
   CANCELLED
 }
 model User {
+  claimedGuestViolationOrders GuestVehicleViolationOrder[] @relation("GuestViolationClaim")
   pushSubscriptions PushSubscription[]
   pushNotices PushNotice[]
   walletBankCard WalletBankCard?
@@ -421,6 +422,33 @@ model VehicleViolationOrder {
   walletDebit WalletDebit?
   @@unique([userId,idempotencyKey])
   @@index([userId,createdAt])
+}
+model GuestVehicleViolationOrder {
+  id String @id @default(uuid())
+  idempotencyKey String @unique
+  accessTokenHash String
+  accessExpiresAt DateTime
+  variant String
+  amountToman Int
+  input Json
+  mode String
+  merchantHash String
+  authority String? @unique
+  refId String?
+  paymentStatus String @default("CREATING")
+  queryStatus String @default("PENDING")
+  attempts Int @default(0)
+  queryStartedAt DateTime?
+  result Json?
+  errorCode String?
+  paidAt DateTime?
+  claimedById String?
+  claimedBy User? @relation("GuestViolationClaim", fields: [claimedById], references: [id], onDelete: SetNull)
+  claimedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([accessExpiresAt, paymentStatus])
+  @@index([claimedById, createdAt])
 }
 model WalletWithdrawal {
   entries WalletEntry[]

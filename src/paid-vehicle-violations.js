@@ -70,9 +70,12 @@ function createPaidViolations({prisma,config,redis,gatewayService,fetchImpl}){
    prisma.gatewayCheckout.findMany({where:{userId,purpose:'VIOLATION',status:{in:['VERIFIED','WALLET_REFUNDED']},mode:'live',violationOrderId:{not:null}},select:{violationOrderId:true,createdAt:true},orderBy:{createdAt:'desc'},take:100}),
    prisma.walletDebit.findMany({where:{userId,violationOrderId:{not:null}},select:{violationOrderId:true,createdAt:true},orderBy:{createdAt:'desc'},take:100}),
   ]);
-  const ids=[...new Set([...checkouts,...debits].map(row=>row.violationOrderId).filter(Boolean))];if(!ids.length)return {items:[]};
-  const orders=await prisma.vehicleViolationOrder.findMany({where:{id:{in:ids},userId,queryStatus:'READY'},orderBy:{createdAt:'desc'}});
-  return {items:orders.map(order=>({id:order.id,variant:order.variant==='TOLLS'?'SUMMARY':order.variant,amountToman:order.amountToman,input:order.input,createdAt:order.createdAt,result:selectResult(order.result,order.variant==='TOLLS'?'SUMMARY':order.variant)}))};
+  const ids=[...new Set([...checkouts,...debits].map(row=>row.violationOrderId).filter(Boolean))];
+  const [orders,guestOrders]=await Promise.all([
+   ids.length?prisma.vehicleViolationOrder.findMany({where:{id:{in:ids},userId,queryStatus:'READY'},orderBy:{createdAt:'desc'}}):Promise.resolve([]),
+   prisma.guestVehicleViolationOrder.findMany({where:{claimedById:userId,paymentStatus:'VERIFIED',queryStatus:'READY'},orderBy:{createdAt:'desc'},take:100}),
+  ]);
+  return {items:[...orders.map(order=>({id:order.id,variant:order.variant==='TOLLS'?'SUMMARY':order.variant,amountToman:order.amountToman,input:order.input,createdAt:order.createdAt,result:selectResult(order.result,order.variant==='TOLLS'?'SUMMARY':order.variant)})),...guestOrders.map(order=>({id:order.id,variant:order.variant,amountToman:order.amountToman,input:order.input,createdAt:order.createdAt,result:order.result}))].sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt)).slice(0,100)};
  }
  async function fulfill(userId,id){
   const order=await prisma.$transaction(async tx=>{

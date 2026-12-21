@@ -1,7 +1,7 @@
 const {z}=require('zod');
 const {HttpError}=require('./domain');
 const {createGatewayPayments}=require('./gateway-payments');
-function registerGateway({app,prisma,config,auth,role,limit,gatewayService}){
+function registerGateway({app,prisma,config,auth,role,limit,gatewayService,guestVehicleViolations}){
   const service=gatewayService||createGatewayPayments(prisma,config);
   const key=z.object({idempotencyKey:z.string().uuid()}).strict();
   app.get('/api/v1/wallet',auth,async(req,res)=>res.set('Cache-Control','no-store').json(await service.wallet(req.user.id)));
@@ -26,10 +26,17 @@ function registerGateway({app,prisma,config,auth,role,limit,gatewayService}){
   app.get('/api/v1/payments/zarinpal/callback',limit('gateway-callback',120,60),async(req,res)=>{
     const input=z.object({checkout:z.string().uuid(),Authority:z.string().regex(/^[AS][A-Za-z0-9]{35}$/),Status:z.enum(['OK','NOK'])}).parse(req.query);
     const checkout=await prisma.gatewayCheckout.findUnique({where:{id:input.checkout},include:{user:{select:{role:true}}}});
+    if(!checkout&&guestVehicleViolations){
+      try{await guestVehicleViolations.verifyCallback(input.checkout,input.Authority,input.Status);}catch(error){if(!(error instanceof HttpError)||error.status===404)throw error;}
+      const result=new URL('/vehicle-inquiries/traffic-fines',config.STORE_WEB_URL||'https://khodrochare.ir');
+      result.searchParams.set('guest_checkout',input.checkout);
+      res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}).redirect(303,result.href);
+      return;
+    }
     if(!checkout||checkout.authority!==input.Authority)throw new HttpError(404,'Payment attempt not found');
     // Never trust callback Status as proof of money received.
     try{await service.verify(checkout.id,input.Authority,input.Status);}catch(error){if(!(error instanceof HttpError))throw error;}
-    const result=new URL(checkout.purpose==='STORE'?'/panel/payment/return':'/payment/return',checkout.purpose==='STORE'?(config.STORE_WEB_URL||'https://khodrochare.ir'):checkout.user.role==='DRIVER'?(config.DRIVER_APP_URL||'https://safir.khodrochare.ir'):(config.CUSTOMER_APP_URL||'https://app.khodrochare.ir'));
+    const result=new URL(checkout.purpose==='STORE'?'/payment/return':'/payment/return',checkout.purpose==='STORE'?(config.STORE_WEB_URL||'https://khodrochare.ir'):checkout.user.role==='DRIVER'?(config.DRIVER_APP_URL||'https://safir.khodrochare.ir'):(config.CUSTOMER_APP_URL||'https://app.khodrochare.ir'));
     result.searchParams.set('checkout',checkout.id);
     res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}).redirect(303,result.href);
   });
